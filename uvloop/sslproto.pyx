@@ -416,6 +416,8 @@ cdef class SSLProtocol:
                 # control. A TCP EOF is not an SSL close_notify.
                 self._tcp_eof_received = True
                 self._do_read()
+                # _do_read() may start or finish shutdown. Keep TCP open
+                # only if we still need to drain buffered TLS data.
                 return self._state == WRAPPED
 
             elif self._state == FLUSHING:
