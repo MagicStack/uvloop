@@ -752,6 +752,61 @@ class _ContextBaseTests(tb.SSLTestCase):
                 self.new_policy = policy
                 super().setUp()
 
+    # NOTE: 
+    #   On Uvloop Windows This will freeze after write_eof()
+    #   data_received_fut remains hanging.
+    #   _ProactorBasePipeTransport has no problems with this however. 
+    @unittest.skipIf(sys.platform == "win32", "todo w.r.t. UnixTransports")
+    def test_subprocess_protocol(self):
+        cvar = contextvars.ContextVar("cvar", default="outer")
+        proto = _SubprocessProtocol(cvar, loop=self.loop)
+
+        async def test():
+            self.assertEqual(cvar.get(), "outer")
+            cvar.set("inner")
+            await self.loop.subprocess_exec(
+                lambda: proto,
+                sys.executable,
+                b"-c",
+                b";".join(
+                    (
+                        b"import sys",
+                        b"data = sys.stdin.buffer.read()",
+                        b"sys.stdout.buffer.write(data)",
+                    )
+                ),
+            )
+
+            try:
+                inner = await proto.connection_made_fut
+                self.assertEqual(inner, "inner")
+
+                # Winloop comment: test fails at next line with:
+                # <WriteUnixTransport closed=True ...> ; the handler is closed
+                # Reconsider use of (Read/Write)UnixTransport for winloop
+                # as these rely on Unix sockets.
+                proto.transport.get_pipe_transport(0).write(b"data")
+                proto.transport.get_pipe_transport(0).write_eof()
+                inner = await proto.data_received_fut
+                self.assertEqual(inner, "inner")
+
+                inner = await proto.pipe_connection_lost_fut
+                self.assertEqual(inner, "inner")
+
+                inner = await proto.process_exited_fut
+                if self.implementation != "asyncio":
+                    # bug in asyncio
+                    self.assertEqual(inner, "inner")
+
+                await proto.done
+                if self.implementation != "asyncio":
+                    # bug in asyncio
+                    self.assertEqual(proto.connection_lost_ctx, "inner")
+            finally:
+                proto.transport.close()
+
+        self.loop.run_until_complete(test())
+
     def test_datagram_protocol(self):
         cvar = contextvars.ContextVar("cvar", default="outer")
         proto = _DatagramProtocol(cvar, loop=self.loop)
