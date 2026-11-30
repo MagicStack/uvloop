@@ -122,7 +122,9 @@ cdef inline run_in_context2(context, method, arg1, arg2):
 cdef list split_windows_shell_command(object cmd):
     if isinstance(cmd, bytes):
         cmd = cmd.decode("utf-8", "surrogateescape")
-    return shlex_split(cmd)
+    # Keep paths inplace if seen. We must keep strings unquoted due to how
+    # libuv behaves.
+    return shlex_split(cmd.replace("\\", "\\\\"))
 
 
 # Used for deprecation and removal of `loop.create_datagram_endpoint()`'s
@@ -3008,7 +3010,7 @@ cdef class Loop:
             else:
                 # Windows doesn't have sig_interrupt function.
                 # Something else must be attempted instead.
-                signal_signal(signal_SIGINT, self.__sighandler)
+                signal_signal(sig, self.__sighandler)
 
         except OSError as exc:
             del self._signal_handlers[sig]

@@ -354,7 +354,7 @@ cdef class UVStream(UVBaseTransport):
             void* buf
             Py_ssize_t blen
             int saved_errno
-            int fd
+            system.uvloop_fd_t fd
         
         if system.PLATFORM_IS_WINDOWS:
             # Winloop comment: WSASend below does not work with pipes.
@@ -693,13 +693,9 @@ cdef class UVStream(UVBaseTransport):
     cpdef write(self, object buf):
         self._ensure_alive()
 
-        if system.PLATFORM_IS_WINDOWS:
-            # Windows gets itself into trouble if this is
-            # is not checked immediately, otherwise extra writes can be sent 
-            # even after closure.
-            # SEE: https://github.com/Vizonex/Winloop/issues/84
-            if self._closing:
-                raise RuntimeError("Cannot call write() when UVStream is closing")
+        if system.PLATFORM_IS_WINDOWS and self._closing:
+            self._conn_lost += 1
+            return
 
         if self._eof:
             raise RuntimeError('Cannot call write() after write_eof()')
