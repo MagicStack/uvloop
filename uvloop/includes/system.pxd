@@ -1,6 +1,7 @@
-from libc.stdint cimport int8_t, uint64_t, uintptr_t
+from libc.stdint cimport int8_t, uint64_t, uintptr_t, intptr_t
 
 cdef extern from "includes/compat.h" nogil:
+    ctypedef ssize_t uvloop_fd_t "uvloop_fd_t"
 
     int ntohl(int)
     int htonl(int)
@@ -48,7 +49,7 @@ cdef extern from "includes/compat.h" nogil:
         char*          sun_path
         # ...
 
-    ssize_t write(int fd, const void *buf, size_t count)
+    ssize_t write(uvloop_fd_t fd, const void *buf, size_t count)
     void _exit(int status)
 
     cdef int EWOULDBLOCK
@@ -91,21 +92,21 @@ cdef extern from "includes/fork_handler.h":
 cdef extern from * nogil:
     """
 #ifdef _WIN32
+#include <windows.h>
 static inline uint64_t
 __win_atomic_fetch_add(uint64_t *ptr, uint64_t val){
-    return *ptr = *(volatile uint64_t *)ptr + val;
+    return (uint64_t)InterlockedExchangeAdd64(
+         (volatile LONG64 *)ptr, (LONG64)val);
 }
 
 static inline uint64_t
 __win_atomic_fetch_sub(uint64_t *ptr, uint64_t val){
-    return *ptr = *(volatile uint64_t *)ptr - val;
+    return (uint64_t)InterlockedExchangeAdd64(
+         (volatile LONG64 *)ptr, (LONG64)(0 - val));
 }
 
-#define __atomic_fetch_add(ptr, val, memorder) \
-    __win_atomic_fetch_add(ptr, val)
-
-#define __atomic_fetch_sub(ptr, val, memorder) \
-    __win_atomic_fetch_sub(ptr, val)
+#define __atomic_fetch_add(ptr, val, memorder) __win_atomic_fetch_add(ptr, val)
+#define __atomic_fetch_sub(ptr, val, memorder) __win_atomic_fetch_sub(ptr, val)
 
 /* We need ATOMIC RELAXED still */
 #define __ATOMIC_RELAXED 0

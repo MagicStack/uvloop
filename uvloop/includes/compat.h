@@ -21,6 +21,13 @@
 #include "uv.h"
 
 
+/* We do not want to loose our bytesizes by accident */
+#ifdef _WIN32
+    typedef SOCKET uvloop_fd_t;
+#else 
+    typedef int uvloop_fd_t;
+#endif
+
 #ifndef EWOULDBLOCK
 #define EWOULDBLOCK EAGAIN
 #endif
@@ -58,7 +65,7 @@ int socketpair(int domain, int type, int protocol, int socket_vector[2]) {
 }
 
 /* redefine write as counterpart of unistd.h/write - Isochole */
-int write(int fd, const void *buf, unsigned int count) {
+int write(uvloop_fd_t fd, const void *buf, unsigned int count) {
     WSABUF wsa;
     unsigned long dbytes;
     wsa.buf = (char*)buf;

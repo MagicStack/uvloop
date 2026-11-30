@@ -835,6 +835,8 @@ cdef __socketpair():
     if system.PLATFORM_IS_WINDOWS:
         # NB: uv.uv_file is int type on Windows
         err = uv.uv_pipe(fds, uv.UV_NONBLOCK_PIPE, uv.UV_NONBLOCK_PIPE)
+        if err < 0:
+            raise convert_error(err)
     else:
         err = system.socketpair(uv.AF_UNIX, uv.SOCK_STREAM, 0, fds)
     if err:

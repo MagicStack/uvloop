@@ -224,13 +224,13 @@ cdef class UVSocketHandle(UVHandle):
         self._fileobj = None
         self.__cached_socket = None
 
-    cdef _fileno(self):
+    cdef uv.uv_os_fd_t _fileno(self):
         cdef:
-            int fd
+            uv.uv_os_fd_t fd
             int err
 
         self._ensure_alive()
-        err = uv.uv_fileno(self._handle, <uv.uv_os_fd_t*>&fd)
+        err = uv.uv_fileno(self._handle, &fd)
         if err < 0:
             raise convert_error(err)
 
