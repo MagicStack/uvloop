@@ -752,10 +752,10 @@ class _ContextBaseTests(tb.SSLTestCase):
                 self.new_policy = policy
                 super().setUp()
 
-    # NOTE: 
+    # NOTE:
     #   On Uvloop Windows This will freeze after write_eof()
     #   data_received_fut remains hanging.
-    #   _ProactorBasePipeTransport has no problems with this however. 
+    #   _ProactorBasePipeTransport has no problems with this however.
     @unittest.skipIf(sys.platform == "win32", "todo w.r.t. UnixTransports")
     def test_subprocess_protocol(self):
         cvar = contextvars.ContextVar("cvar", default="outer")
