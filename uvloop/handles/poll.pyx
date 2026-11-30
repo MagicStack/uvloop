@@ -265,7 +265,10 @@ cdef void __on_uvpoll_event(
 
     if status < 0:
         exc = convert_error(status)
-        poll._on_poll_error(exc)
+        if system.PLATFORM_IS_LINUX:
+            poll._on_poll_error(exc)
+        else:
+            poll._fatal_error(exc, False)
         return
 
     if ((events & (uv.UV_READABLE | uv.UV_DISCONNECT)) and
