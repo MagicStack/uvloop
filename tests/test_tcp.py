@@ -3258,7 +3258,8 @@ class _TestSSL(tb.SSLTestCase):
         def finish(sock):
             # Half-close the TCP connection, keeping the TLS session to
             # read what the client has to say.
-            dup = socket.socket(fileno=os.dup(sock.fileno()))
+            dup = socket.fromfd(
+                sock.fileno(), socket.AF_INET, socket.SOCK_STREAM)
             dup.shutdown(socket.SHUT_WR)
             dup.close()
             self.assertEqual(sock.recv_all(3), b'ack')
