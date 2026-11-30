@@ -262,6 +262,7 @@ cdef class SSLProtocol:
         self._outgoing = ssl_MemoryBIO()
         self._outgoing_read = self._outgoing.read
         self._state = UNWRAPPED
+        self._eof_received = False
         self._conn_lost = 0  # Set when connection_lost called
         if call_connection_made:
             self._app_state = STATE_INIT
@@ -411,12 +412,23 @@ cdef class SSLProtocol:
             if self._state == DO_HANDSHAKE:
                 self._on_handshake_complete(ConnectionResetError)
 
-            elif self._state == WRAPPED or self._state == FLUSHING:
-                # We treat a low-level EOF as a critical situation similar to a
-                # broken connection - just send whatever is in the buffer and
-                # close. No application level eof_received() is called -
-                # because we don't want the user to think that this is a
-                # graceful shutdown triggered by SSL "close_notify".
+            elif self._state == WRAPPED:
+                # The EOF comes after everything the peer has sent, some of
+                # which may not have been decrypted or delivered yet - e.g.
+                # when the application has paused reading. Only record the
+                # EOF here and let the regular read path run into the end
+                # of the incoming data in order, so that everything received
+                # before the EOF is delivered first.
+                self._eof_received = True
+                self._do_read()
+                # Keep the transport open while we still have data to
+                # deliver or to flush; we close it once that is done.
+                return self._state == WRAPPED or self._state == FLUSHING
+
+            elif self._state == FLUSHING:
+                # The application has already closed the connection and is
+                # not interested in the incoming data - just send whatever
+                # is in the buffer and close.
                 self._set_state(SHUTDOWN)
                 self._on_shutdown_complete(None)
 
@@ -633,7 +645,10 @@ cdef class SSLProtocol:
             # we must skip all application data (if any) before unwrap
             self._do_read_into_void(context)
             try:
-                self._sslobj.unwrap()
+                # close_notify cannot be exchanged after the peer has
+                # closed the connection, only flush what we have.
+                if not self._eof_received:
+                    self._sslobj.unwrap()
             except ssl_SSLAgainErrors as exc:
                 self._process_outgoing()
             else:
@@ -748,6 +763,7 @@ cdef class SSLProtocol:
             Py_ssize_t total_bytes_read = 0
             Py_buffer pybuf
             bint pybuf_initialized = False
+            bint eof = False
 
         try:
             # SSLObject.read may not return all available data in one go.
@@ -773,9 +789,13 @@ cdef class SSLProtocol:
             # self._sslobj.pending() means how much data has been already
             # decrypted and can be directly read with SSLObject.read.
 
+            # Once the transport has reached EOF, nothing more will arrive,
+            # so we keep reading to find out how the stream ends: with a
+            # close_notify, or with SSLWantReadError when there is none.
+
             # Run test_create_server_ssl_over_ssl to reproduce different cases
             # for this method.
-            while total_pending > 0:
+            while total_pending > 0 or self._eof_received:
                 if total_bytes_read > 0:
                     if not pybuf_initialized:
                         PyObject_GetBuffer(app_buffer, &pybuf, PyBUF_WRITABLE)
@@ -806,7 +826,7 @@ cdef class SSLProtocol:
                 total_pending = (<Py_ssize_t>self._incoming.pending +
                                  <Py_ssize_t>self._sslobj_pending())
         except ssl_SSLAgainErrors as exc:
-            pass
+            eof = self._eof_received
         finally:
             if pybuf_initialized:
                 PyBuffer_Release(&pybuf)
@@ -820,16 +840,21 @@ cdef class SSLProtocol:
             # close_notify
             self._call_eof_received()
             self._start_shutdown()
+        elif eof:
+            self._on_eof_without_close_notify()
 
     cdef _do_read__copied(self):
         cdef:
             list data
             bytes first, chunk = b'1'
             bint zero = True, one = False
+            bint eof = False
 
         try:
+            # See _do_read__buffered() for why EOF keeps the loop going.
             while (<Py_ssize_t>self._incoming.pending > 0 or
-                   <Py_ssize_t>self._sslobj_pending() > 0):
+                   <Py_ssize_t>self._sslobj_pending() > 0 or
+                   self._eof_received):
                 chunk = self._sslobj_read(SSL_READ_MAX_SIZE)
                 if not chunk:
                     break
@@ -843,7 +868,7 @@ cdef class SSLProtocol:
                 else:
                     data.append(chunk)
         except ssl_SSLAgainErrors as exc:
-            pass
+            eof = self._eof_received
         if one:
             self._app_protocol.data_received(first)
         elif not zero:
@@ -852,6 +877,17 @@ cdef class SSLProtocol:
             # close_notify
             self._call_eof_received()
             self._start_shutdown()
+        elif eof:
+            self._on_eof_without_close_notify()
+
+    cdef _on_eof_without_close_notify(self):
+        # The peer closed the connection without sending close_notify, and
+        # all the data it had sent before that is now delivered. We treat
+        # this as a critical situation similar to a broken connection - just
+        # send whatever is in the buffer and close. No application level
+        # eof_received() is called - because we don't want the user to think
+        # that this is a graceful shutdown triggered by SSL "close_notify".
+        self._start_shutdown()
 
     cdef _call_eof_received(self, object context=None):
         if self._app_state == STATE_CON_MADE:
@@ -946,7 +982,11 @@ cdef class SSLProtocol:
     # Flow control for reads from SSL socket
 
     cdef _control_ssl_reading(self):
-        cdef size_t size = self._get_read_buffer_size()
+        cdef size_t size
+        if self._eof_received:
+            # Nothing more to read from the transport.
+            return
+        size = self._get_read_buffer_size()
         if size >= self._incoming_high_water and not self._ssl_reading_paused:
             self._ssl_reading_paused = True
             self._transport.pause_reading()
