@@ -3008,7 +3008,7 @@ cdef class Loop:
             else:
                 # Windows doesn't have sig_interrupt function.
                 # Something else must be attempted instead.
-                signal_signal(signal_SIGINT, self.__sighandler)
+                signal_signal(sig, self.__sighandler)
 
         except OSError as exc:
             del self._signal_handlers[sig]
