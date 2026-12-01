@@ -570,7 +570,7 @@ cdef class UVProcessTransport(UVProcess):
             else:
                 io[2] = self._file_redirect_stdio(_stderr)
 
-        elif system.PLATFORM_IS_WINDOWS and system.__UVLOOP_STDOUT_BAD:
+        elif system.PLATFORM_IS_WINDOWS and system.__UVLOOP_STDERR_BAD:
             io[2] = self._file_devnull()
         else:
             io[2] = self._file_redirect_stdio(2)
