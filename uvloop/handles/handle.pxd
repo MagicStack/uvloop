@@ -39,7 +39,7 @@ cdef class UVSocketHandle(UVHandle):
 
     # All "inline" methods are final
 
-    cdef _fileno(self)
+    cdef uv.uv_os_fd_t _fileno(self)
 
     cdef _new_socket(self)
     cdef inline _get_socket(self)
