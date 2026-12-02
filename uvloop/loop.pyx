@@ -115,16 +115,17 @@ cdef inline run_in_context2(context, method, arg1, arg2):
         Context_Exit(context)
 
 
-# Mostly windows related, this adds bytes support to
-# the subprocess on windows, this is something that normally
-# isn't allowed on normal asyncio on windows but was added 
-# in for cross compatability with unix systems by winloop's creator.
+
+# XXX: Without this shell corruption can occur when attempting
+# to parse windows shell arguments to send to libuv.
+# libuv is not forgiving when WINDOWS_VERBAITUM_ARGUMENTS flags 
+# have been turned on.
+
 cdef list split_windows_shell_command(object cmd):
     if isinstance(cmd, bytes):
         cmd = cmd.decode("utf-8", "surrogateescape")
-    # Keep paths inplace if seen. We must keep strings unquoted due to how
-    # libuv behaves.
-    return shlex_split(cmd.replace("\\", "\\\\"))
+    return system.PyCommandLineToArgvW(cmd)
+
 
 
 # Used for deprecation and removal of `loop.create_datagram_endpoint()`'s
@@ -2873,11 +2874,8 @@ cdef class Loop:
             # parser to workaround chinease, unicode, emojis and 
             # other unicode problems that may arise.
 
-            # XXX: We don't want to change more code than what is
-            # currently required and supporting bytes is better
-            # than windows stdlib (subprocesses.Popen disallows bytes)
-            # so a small workaround with the shlex parser was needed.
-            # Originally it was removed but brought back.
+            # XXX: Bringing in other solutions may introduce newer
+            # problems mslex was brought in to try and cure the issue.
             # SEE: https://github.com/Vizonex/Winloop/issues/153
 
             args.extend(split_windows_shell_command(cmd))

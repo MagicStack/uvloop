@@ -13,6 +13,7 @@
 #else
 #include <io.h>
 #include <winsock2.h>
+#include <shellapi.h> /* For the PyCommandLineToArgvW function */
 #endif
 
 #include "Python.h"
@@ -211,7 +212,67 @@ void PyOS_AfterFork_Child() {
 #define __UVLOOP_STDERR_BAD (_fileno(stderr) == -2)
 
 
+#include <windows.h>
+#include <Python.h>
+
+
+/* This comes from python itself as a well needed shortcut for 
+ * helping to supply commandline arguments into uvloop on windows. 
+ * part of sysmodule.c under the name make_sys_argv */
+static PyObject *
+MakeArgv(int argc, wchar_t * const * argv)
+{
+    PyObject *list = PyList_New(argc);
+    if (list == NULL) {
+        return NULL;
+    }
+
+    for (Py_ssize_t i = 0; i < argc; i++) {
+        PyObject *v = PyUnicode_FromWideChar(argv[i], -1);
+        if (v == NULL) {
+            Py_DECREF(list);
+            return NULL;
+        }
+        PyList_SET_ITEM(list, i, v);
+    }
+    return list;
+}
+
+PyObject* PyCommandLineToArgvW(PyObject* cmdline){
+    PyObject* args;
+    Py_ssize_t cmdline_length;
+    int n_args;
+    wchar_t* lpcmdline = PyUnicode_AsWideCharString(cmdline, &cmdline_length);
+
+    if (lpcmdline == NULL){
+        return NULL;
+    }
+
+    if (cmdline_length == 0){
+        return PyList_New(0);
+    }
+    
+    LPWSTR* data = CommandLineToArgvW(lpcmdline, &n_args);
+    if (data == NULL){
+        PyErr_SetFromWindowsErr(GetLastError());
+        return NULL;
+    }
+
+    args = MakeArgv(n_args, data);
+    LocalFree(data);
+    return args;
+}
+
 #else
+
+PyObject* PyCommandLineToArgvW(PyObject* cmdline){
+    PyErr_SetString(PyExc_NotImplementedError, 
+        "This function is not meant for unix based systems."
+    );
+    return NULL;
+};
+
+
 /* On Unix these are not needed, but we define it anyways so the
 compiler doesn't wind up throwing a fit about it */
 #define __UVLOOP_STDIN_BAD 0
