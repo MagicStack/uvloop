@@ -1610,20 +1610,30 @@ class _TestSSL(tb.SSLTestCase):
             sock.sendall(data)
             sock.close()
 
-        class Client(MyBaseProto):
+        class PausedReadingClient:
+            def __init__(self, loop):
+                self.nbytes = 0
+                self.done = loop.create_future()
+
             def connection_made(self, transport):
-                super().connection_made(transport)
                 transport.pause_reading()
                 transport.write(b'go')
                 self.resume = loop.call_later(0.1, transport.resume_reading)
 
-        class BufferedClient(Client, asyncio.BufferedProtocol):
+            def connection_lost(self, exc):
+                self.done.set_result(None)
+
+        class Client(PausedReadingClient, asyncio.Protocol):
+            def data_received(self, data):
+                self.nbytes += len(data)
+
+        class BufferedClient(PausedReadingClient, asyncio.BufferedProtocol):
             def get_buffer(self, sizehint):
                 self.buffer = bytearray(4096)
                 return self.buffer
 
             def buffer_updated(self, nbytes):
-                self.data_received(self.buffer[:nbytes])
+                self.nbytes += nbytes
 
         async def client(addr, protocol_factory):
             transport, protocol = await loop.create_connection(
