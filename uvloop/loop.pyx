@@ -1634,6 +1634,13 @@ cdef class Loop:
             resume_cb.cancel()
             raise
 
+        # Peer closed before the handshake: the waiter was resolved with
+        # the transport already closed. asyncio raises ConnectionResetError.
+        if app_transport.is_closing():
+            conmade_cb.cancel()
+            resume_cb.cancel()
+            raise ConnectionResetError
+
         return app_transport
 
     @cython.iterable_coroutine

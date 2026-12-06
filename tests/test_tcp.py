@@ -2230,6 +2230,48 @@ class _TestSSL(tb.SSLTestCase):
 
         self.loop.run_until_complete(run_main())
 
+    def test_start_tls_eager_client_closes_before_handshake(self):
+        # An eager server callback runs inside connection_made, before the
+        # transport is reading. A client that closes first must still make
+        # start_tls raise, as it does without eager tasks.
+        if sys.version_info < (3, 12):
+            raise unittest.SkipTest('eager tasks require Python 3.12+')
+
+        server_context = self._create_server_ssl_context(
+            self.ONLYCERT, self.ONLYKEY)
+
+        def factory(loop, coro, *, eager_start=None, **kwargs):
+            # uvloop forwards eager_start=None, which Task treats as false.
+            return asyncio.Task(coro, loop=loop, eager_start=True, **kwargs)
+
+        self.loop.set_task_factory(factory)
+
+        async def main():
+            result = self.loop.create_future()
+
+            async def on_connection(reader, writer):
+                try:
+                    await writer.start_tls(server_context)
+                except Exception as exc:
+                    result.set_exception(exc)
+                else:
+                    result.set_exception(
+                        AssertionError('start_tls returned a transport'))
+
+            server = await asyncio.start_server(
+                on_connection, '127.0.0.1', 0)
+            try:
+                sock = socket.create_connection(
+                    server.sockets[0].getsockname())
+                sock.close()
+                await asyncio.wait_for(result, timeout=self.TIMEOUT)
+            finally:
+                server.close()
+                await server.wait_closed()
+
+        with self.assertRaises(ConnectionResetError):
+            self.loop.run_until_complete(main())
+
     def test_create_server_ssl_over_ssl(self):
         if self.implementation == 'asyncio':
             raise unittest.SkipTest('asyncio does not support SSL over SSL')
