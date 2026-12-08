@@ -1,13 +1,11 @@
-from libc.stdint cimport int8_t, uint64_t
+from libc.stdint cimport int8_t, uint64_t, uintptr_t, intptr_t
 
-cdef extern from "arpa/inet.h" nogil:
+cdef extern from "includes/compat.h" nogil:
+    ctypedef ssize_t uvloop_fd_t "uvloop_fd_t"
 
     int ntohl(int)
     int htonl(int)
     int ntohs(int)
-
-
-cdef extern from "sys/socket.h" nogil:
 
     struct sockaddr:
         unsigned short sa_family
@@ -46,35 +44,19 @@ cdef extern from "sys/socket.h" nogil:
     int setsockopt(int socket, int level, int option_name,
                    const void *option_value, int option_len)
 
-
-cdef extern from "sys/un.h" nogil:
-
     struct sockaddr_un:
         unsigned short sun_family
         char*          sun_path
         # ...
 
-
-cdef extern from "unistd.h" nogil:
-
-    ssize_t write(int fd, const void *buf, size_t count)
+    ssize_t write(uvloop_fd_t fd, const void *buf, size_t count)
     void _exit(int status)
-
-
-cdef extern from "pthread.h":
-
-    int pthread_atfork(
-        void (*prepare)(),
-        void (*parent)(),
-        void (*child)())
-
-
-cdef extern from "includes/compat.h" nogil:
 
     cdef int EWOULDBLOCK
 
     cdef int PLATFORM_IS_APPLE
     cdef int PLATFORM_IS_LINUX
+    cdef int PLATFORM_IS_WINDOWS
 
     struct epoll_event:
         # We don't use the fields
@@ -83,6 +65,17 @@ cdef extern from "includes/compat.h" nogil:
     int EPOLL_CTL_DEL
     int epoll_ctl(int epfd, int op, int fd, epoll_event *event)
     object MakeUnixSockPyAddr(sockaddr_un *addr)
+
+    # Checks if values are -2. T
+    # this check only applies to windows and is used
+    # to prevent cx-freeze bugs.
+    int __UVLOOP_STDIN_BAD
+    int __UVLOOP_STDOUT_BAD
+    int __UVLOOP_STDERR_BAD
+
+    # PyCommandLineToArgvW is based on CommandLineToArgvW
+    # it is used for preventing shell corruption with libuv.
+    list PyCommandLineToArgvW(str cmdline) # str -> list[str]
 
 
 cdef extern from "includes/fork_handler.h":
@@ -95,8 +88,35 @@ cdef extern from "includes/fork_handler.h":
     void resetForkHandler()
     void setMainThreadID(uint64_t id)
 
+    int pthread_atfork(
+        void (*prepare)(),
+        void (*parent)(),
+        void (*child)())
+
 
 cdef extern from * nogil:
+    """
+#ifdef _WIN32
+#include <windows.h>
+static inline uint64_t
+__win_atomic_fetch_add(uint64_t *ptr, uint64_t val){
+    return (uint64_t)InterlockedExchangeAdd64(
+         (volatile LONG64 *)ptr, (LONG64)val);
+}
+
+static inline uint64_t
+__win_atomic_fetch_sub(uint64_t *ptr, uint64_t val){
+    return (uint64_t)InterlockedExchangeAdd64(
+         (volatile LONG64 *)ptr, (LONG64)(0 - val));
+}
+
+#define __atomic_fetch_add(ptr, val, memorder) __win_atomic_fetch_add(ptr, val)
+#define __atomic_fetch_sub(ptr, val, memorder) __win_atomic_fetch_sub(ptr, val)
+
+/* We need ATOMIC RELAXED still */
+#define __ATOMIC_RELAXED 0
+#endif /* _WIN32 */
+    """
     uint64_t __atomic_fetch_add(uint64_t *ptr, uint64_t val, int memorder)
     uint64_t __atomic_fetch_sub(uint64_t *ptr, uint64_t val, int memorder)
 
