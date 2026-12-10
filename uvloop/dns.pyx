@@ -330,7 +330,7 @@ cdef class AddrInfo:
         return type(other) is AddrInfo
 
 
-cdef void _dns_request_start(Loop loop, DNSRequestLink *link,
+cdef void _dns_request_start(Loop loop, dns_request_link *link,
                              uv.uv_req_t *request) noexcept:
     # Intrusive links avoid Python allocations and ownership cycles on the
     # normal resolver path. Each UVRequest already retains itself until done.
@@ -342,7 +342,7 @@ cdef void _dns_request_start(Loop loop, DNSRequestLink *link,
     loop._dns_requests = link
 
 
-cdef void _dns_request_done(Loop loop, DNSRequestLink *link) noexcept:
+cdef void _dns_request_done(Loop loop, dns_request_link *link) noexcept:
     if link.prev is NULL:
         loop._dns_requests = link.next
     else:
@@ -357,7 +357,7 @@ cdef class AddrInfoRequest(UVRequest):
         system.addrinfo hints
         object callback
         uv.uv_getaddrinfo_t _req_data
-        DNSRequestLink _link
+        dns_request_link _link
 
     def __cinit__(self, Loop loop,
                   bytes host, bytes port,
@@ -422,7 +422,7 @@ cdef class NameInfoRequest(UVRequest):
     cdef:
         object callback
         uv.uv_getnameinfo_t _req_data
-        DNSRequestLink _link
+        dns_request_link _link
 
     def __cinit__(self, Loop loop, callback):
         self.request = <uv.uv_req_t*> &self._req_data

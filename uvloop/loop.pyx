@@ -559,7 +559,7 @@ cdef class Loop:
 
     cdef _close(self):
         cdef int err
-        cdef DNSRequestLink *dns
+        cdef dns_request_link *dns
 
         if self._running == 1:
             raise RuntimeError("Cannot close a running event loop")
@@ -600,6 +600,10 @@ cdef class Loop:
         # second iteration also handles an outstanding uv_stop flag.
         self.__run(uv.UV_RUN_NOWAIT)
         self.__run(uv.UV_RUN_NOWAIT)
+        if self._dns_requests is NULL:
+            # Without native DNS in flight, keep the previous behaviour of
+            # waiting for any other outstanding libuv work.
+            self.__run(uv.UV_RUN_DEFAULT)
 
         if self._fd_to_writer_fileobj:
             for fileobj in self._fd_to_writer_fileobj.values():
@@ -631,7 +635,7 @@ cdef class Loop:
             # alive and drain it independently of synchronous close(). DNS
             # callbacks discard results when the Python loop is closed.
             thread = threading_Thread(
-                target=self._drain_closed_loop, name='uvloop-close',
+                target=_drain_closed_loop, args=(self,), name='uvloop-close',
                 daemon=True)
             self._closed_loop_thread = thread
             thread.start()
@@ -650,11 +654,11 @@ cdef class Loop:
             self._default_executor = None
             executor.shutdown(wait=False)
 
-    def _drain_closed_loop(self):
-        # The thread's bound method retains self (and thus uvloop) until all
-        # native callbacks have run. No normal loop callbacks are delivered.
+    cdef _drain_closed_loop(self):
+        # No normal loop callbacks are delivered.
+        cdef int err
         self.__run(uv.UV_RUN_DEFAULT)
-        cdef int err = uv.uv_loop_close(self.uvloop)
+        err = uv.uv_loop_close(self.uvloop)
         if err < 0:
             raise convert_error(err)
         self._uvloop_closed = 1
@@ -3308,6 +3312,12 @@ cdef class Loop:
 
 
 # Expose pointer for integration with other C-extensions
+def _drain_closed_loop(Loop loop):
+    # Thread target: the argument retains the loop, and thus its native
+    # memory, until all outstanding libuv callbacks have run.
+    loop._drain_closed_loop()
+
+
 def libuv_get_loop_t_ptr(loop):
     return PyCapsule_New(<void *>(<Loop>loop).uvloop, NULL, NULL)
 

@@ -29,17 +29,17 @@ ctypedef object (*method2_t)(object, object, object)
 ctypedef object (*method3_t)(object, object, object, object)
 
 
-cdef struct DNSRequestLink:
+cdef struct dns_request_link:
     uv.uv_req_t *request
-    DNSRequestLink *prev
-    DNSRequestLink *next
+    dns_request_link *prev
+    dns_request_link *next
 
 
 cdef class Loop:
     cdef:
         uv.uv_loop_t *uvloop
         bint _uvloop_closed
-        DNSRequestLink *_dns_requests
+        dns_request_link *_dns_requests
         readonly object _closed_loop_thread
 
         bint _coroutine_debug_set
@@ -146,6 +146,7 @@ cdef class Loop:
     cdef _run(self, uv.uv_run_mode)
 
     cdef _close(self)
+    cdef _drain_closed_loop(self)
     cdef _stop(self, exc)
     cdef uint64_t _time(self)
 
