@@ -37,3 +37,19 @@ cdef class TimerHandle:
     cdef _run(self)
     cdef _cancel(self)
     cdef inline _clear(self)
+
+# These need exposure in order to be used in other places.
+cdef new_Handle(Loop loop, object callback, object args, object context)
+
+cdef new_MethodHandle(Loop loop, str name, method_t callback, object context,
+                      object bound_to)
+
+cdef new_MethodHandle1(Loop loop, str name, method1_t callback, object context,
+                       object bound_to, object arg)
+
+cdef new_MethodHandle2(Loop loop, str name, method2_t callback, object context,
+                       object bound_to, object arg1, object arg2)
+
+cdef new_MethodHandle3(Loop loop, str name, method3_t callback, object context,
+                       object bound_to, object arg1, object arg2, object arg3)
+
