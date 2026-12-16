@@ -80,6 +80,16 @@ cdef isfuture(obj):
         return aio_isfuture(obj)
 
 
+cdef inline _close_on_connect_error(UVBaseTransport tr):
+    # Cancellation can arrive after connection_made() but before the
+    # waiter resumes. Once the protocol has the transport, close it
+    # normally so that connection_lost() runs and pending writes drain.
+    if tr._protocol_connected:
+        tr.close()
+    else:
+        tr._close()
+
+
 cdef inline socket_inc_io_ref(sock):
     if isinstance(sock, socket_socket):
         sock._io_refs += 1
@@ -2024,7 +2034,7 @@ cdef class Loop:
                     raise
                 except BaseException:
                     if tr is not None:
-                        tr._close()
+                        _close_on_connect_error(tr)
                         tr = None
                     raise
                 else:
@@ -2067,20 +2077,10 @@ cdef class Loop:
             except (KeyboardInterrupt, SystemExit):
                 raise
             except BaseException:
-                # It's OK to call `_close()` here, as opposed to
-                # `_force_close()` or `close()` as we want to terminate the
-                # transport immediately.  The `waiter` can only be waken
-                # up in `Transport._call_connection_made()`, and calling
-                # `_close()` before it is fine.
-                tr._close()
-                # Fix for:
-                #  * https://github.com/MagicStack/uvloop/issues/645
-                #  * https://github.com/MagicStack/uvloop/issues/738
-                # The underlying FD is closed in tr._close(), the owner of
-                # `sock` must not get a chance to double-close the same FD
-                # sometime later, because that FD may be reused by a new
-                # connection under load. So we detach the PSO from the
-                # already-closed FD here.
+                _close_on_connect_error(tr)
+                # Detach the Python socket even when close() waits for
+                # pending writes. Otherwise it could close a reused fd
+                # later (#645, #738).
                 sock.detach()
                 raise
 
@@ -2296,7 +2296,7 @@ cdef class Loop:
             except (KeyboardInterrupt, SystemExit):
                 raise
             except BaseException:
-                tr._close()
+                _close_on_connect_error(tr)
                 raise
 
         else:
@@ -2323,7 +2323,7 @@ cdef class Loop:
                 raise
             except BaseException:
                 # See comments in create_connection() for more information
-                tr._close()
+                _close_on_connect_error(tr)
                 sock.detach()
                 raise
 
