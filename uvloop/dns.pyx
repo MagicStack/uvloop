@@ -187,6 +187,15 @@ cdef __static_getaddrinfo(object host, object port,
     if proto not in {0, uv.IPPROTO_TCP, uv.IPPROTO_UDP}:
         return
 
+    # Only getaddrinfo() resolves the zone of a scoped IPv6 address
+    # (e.g. "fe80::1%eth0") into a scope ID.
+    if isinstance(host, str):
+        if '%' in host:
+            return
+    elif isinstance(host, (bytes, bytearray)):
+        if b'%' in host:
+            return
+
     if _is_sock_stream(type):
         proto = uv.IPPROTO_TCP
     elif _is_sock_dgram(type):
