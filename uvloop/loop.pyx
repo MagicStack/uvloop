@@ -80,16 +80,6 @@ cdef isfuture(obj):
         return aio_isfuture(obj)
 
 
-cdef inline _close_on_connect_error(UVBaseTransport tr):
-    # Cancellation can arrive after connection_made() but before the
-    # waiter resumes. Once the protocol has the transport, close it
-    # normally so that connection_lost() runs and pending writes drain.
-    if tr._protocol_connected:
-        tr.close()
-    else:
-        tr._close()
-
-
 cdef inline socket_inc_io_ref(sock):
     if isinstance(sock, socket_socket):
         sock._io_refs += 1
@@ -2034,7 +2024,7 @@ cdef class Loop:
                     raise
                 except BaseException:
                     if tr is not None:
-                        _close_on_connect_error(tr)
+                        tr._close_on_connect_error()
                         tr = None
                     raise
                 else:
@@ -2077,7 +2067,7 @@ cdef class Loop:
             except (KeyboardInterrupt, SystemExit):
                 raise
             except BaseException:
-                _close_on_connect_error(tr)
+                tr._close_on_connect_error()
                 # Detach the Python socket even when close() waits for
                 # pending writes. Otherwise it could close a reused fd
                 # later (#645, #738).
@@ -2296,7 +2286,7 @@ cdef class Loop:
             except (KeyboardInterrupt, SystemExit):
                 raise
             except BaseException:
-                _close_on_connect_error(tr)
+                tr._close_on_connect_error()
                 raise
 
         else:
@@ -2323,7 +2313,7 @@ cdef class Loop:
                 raise
             except BaseException:
                 # See comments in create_connection() for more information
-                _close_on_connect_error(tr)
+                tr._close_on_connect_error()
                 sock.detach()
                 raise
 
