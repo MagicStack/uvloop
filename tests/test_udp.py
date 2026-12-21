@@ -1,10 +1,12 @@
 import asyncio
+import gc
 import os
 import socket
 import sys
 import tempfile
 import unittest
 import uuid
+import weakref
 
 from uvloop import _testbase as tb
 
@@ -347,6 +349,117 @@ class _TestUDP:
 
         tr.close()
         self.loop.run_until_complete(pr.done)
+
+    def _test_close_in_connection_made_no_leak(self, action, proto_holds=False,
+                                               **endpoint_args):
+        # Issue #805: a datagram transport closed or aborted from
+        # connection_made() must be freed once nothing references it.
+        lost = []
+
+        class Proto(asyncio.DatagramProtocol):
+            def connection_made(inner, transport):
+                if proto_holds:
+                    inner.transport = transport
+                action(transport)
+
+            def connection_lost(inner, exc):
+                lost.append(exc)
+
+        async def run():
+            transport, protocol = await self.loop.create_datagram_endpoint(
+                Proto, **endpoint_args)
+            refs = weakref.ref(transport), weakref.ref(protocol)
+            self.assertTrue(transport.is_closing())
+            del transport, protocol
+            # Let connection_lost() run and the handle close.
+            await asyncio.sleep(0.05)
+            return refs
+
+        refs = self.loop.run_until_complete(run())
+        gc.collect()
+        self.assertEqual(lost, [None])
+        self.assertIsNone(refs[0](), 'UDPTransport leaked')
+        self.assertIsNone(refs[1](), 'datagram protocol leaked')
+
+    def test_close_in_connection_made_no_leak(self):
+        self._test_close_in_connection_made_no_leak(
+            lambda tr: tr.close(), remote_addr=('127.0.0.1', 9))
+
+    def test_abort_in_connection_made_no_leak(self):
+        self._test_close_in_connection_made_no_leak(
+            lambda tr: tr.abort(), remote_addr=('127.0.0.1', 9))
+
+    def test_close_in_connection_made_no_leak_bound(self):
+        self._test_close_in_connection_made_no_leak(
+            lambda tr: tr.close(), local_addr=('127.0.0.1', 0))
+
+    def test_abort_in_connection_made_no_leak_bound(self):
+        self._test_close_in_connection_made_no_leak(
+            lambda tr: tr.abort(), local_addr=('127.0.0.1', 0))
+
+    def test_close_and_abort_in_connection_made_no_leak(self):
+        def action(tr):
+            tr.close()
+            tr.close()
+            tr.abort()
+
+        self._test_close_in_connection_made_no_leak(
+            action, local_addr=('127.0.0.1', 0))
+
+    def test_close_in_connection_made_no_leak_protocol_holds_transport(self):
+        self._test_close_in_connection_made_no_leak(
+            lambda tr: tr.close(), proto_holds=True,
+            remote_addr=('127.0.0.1', 9))
+        self._test_close_in_connection_made_no_leak(
+            lambda tr: tr.abort(), proto_holds=True,
+            remote_addr=('127.0.0.1', 9))
+
+    def test_close_in_connection_made_no_leak_pending_writes(self):
+        # Queue datagrams first so close() has to wait for them to be
+        # flushed before connection_lost() is called.
+        def close_after_send(tr):
+            for _ in range(200):
+                tr.sendto(b'x' * 1000)
+            tr.close()
+
+        def abort_after_send(tr):
+            for _ in range(200):
+                tr.sendto(b'x' * 1000)
+            tr.abort()
+
+        self._test_close_in_connection_made_no_leak(
+            close_after_send, remote_addr=('127.0.0.1', 9))
+        self._test_close_in_connection_made_no_leak(
+            abort_after_send, remote_addr=('127.0.0.1', 9))
+
+    def test_close_in_connection_made_no_leak_sock(self):
+        for action in (lambda tr: tr.close(), lambda tr: tr.abort()):
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            with sock:
+                sock.bind(('127.0.0.1', 0))
+                self._test_close_in_connection_made_no_leak(
+                    action, sock=sock)
+
+    @unittest.skipUnless(hasattr(socket, 'AF_UNIX'), 'no Unix sockets')
+    def test_close_in_connection_made_no_leak_unix(self):
+        for action in (lambda tr: tr.close(), lambda tr: tr.abort()):
+            tmp_file = os.path.join(tempfile.gettempdir(), str(uuid.uuid4()))
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            sock.bind(tmp_file)
+            try:
+                with sock:
+                    self._test_close_in_connection_made_no_leak(
+                        action, sock=sock)
+            finally:
+                if os.path.exists(tmp_file):
+                    os.unlink(tmp_file)
+
+    @unittest.skipUnless(tb.has_IPv6, 'no IPv6')
+    def test_close_in_connection_made_no_leak_ipv6(self):
+        self._test_close_in_connection_made_no_leak(
+            lambda tr: tr.close(), local_addr=('::1', 0))
+        self._test_close_in_connection_made_no_leak(
+            lambda tr: tr.abort(), local_addr=('::1', 0))
 
 
 class Test_UV_UDP(_TestUDP, tb.UVTestCase):

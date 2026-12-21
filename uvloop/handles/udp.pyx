@@ -138,6 +138,13 @@ cdef class UDPTransport(UVBaseTransport):
     cdef _start_reading(self):
         cdef int err
 
+        if self._closing:
+            # The transport was closed or aborted, e.g. from
+            # Protocol.connection_made(). Don't start receiving: the extra
+            # reference taken by __receiving_started() would never be
+            # released and the transport would leak (#805).
+            return
+
         if self.__receiving:
             return
 
