@@ -313,6 +313,41 @@ class _TestUDP:
             tr.close()
             self.loop.run_until_complete(pr.done)
 
+    @unittest.skipIf(sys.version_info < (3, 13),
+                     'asyncio ignores empty datagrams before 3.13')
+    def test_sendto_empty_datagram(self):
+        received = asyncio.Future(loop=self.loop)
+
+        class Proto(MyDatagramProto):
+            def datagram_received(self, data, addr):
+                super().datagram_received(data, addr)
+                received.set_result(data)
+
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
+            peer.bind(('127.0.0.1', 0))
+            peer.settimeout(5)
+
+            tr, pr = self.loop.run_until_complete(
+                self.loop.create_datagram_endpoint(
+                    lambda: Proto(loop=self.loop),
+                    local_addr=('127.0.0.1', 0)))
+
+            # Sending: the zero-length datagram must reach the peer.
+            tr.sendto(b'', peer.getsockname())
+            data, addr = self.loop.run_until_complete(
+                self.loop.run_in_executor(None, peer.recvfrom, 1024))
+            self.assertEqual(data, b'')
+            self.assertEqual(addr, tr.get_extra_info('sockname'))
+
+            # Receiving: a zero-length datagram is delivered as b''.
+            peer.sendto(b'', tr.get_extra_info('sockname'))
+            data = self.loop.run_until_complete(
+                asyncio.wait_for(received, 5))
+            self.assertEqual(data, b'')
+
+            tr.close()
+            self.loop.run_until_complete(pr.done)
+
     def _skip_create_datagram_endpoint_reuse_addr(self):
         if self.implementation == 'asyncio':
             if sys.version_info[:2] >= (3, 11):
