@@ -88,6 +88,11 @@ cdef class Server:
             for server in servers:
                 (<UVStreamServer>server)._close()
 
+            if (self._serving_forever_fut is not None
+                    and not self._serving_forever_fut.done()):
+                self._serving_forever_fut.cancel()
+                self._serving_forever_fut = None
+
             if self._active_count == 0:
                 self._wakeup()
         finally:
