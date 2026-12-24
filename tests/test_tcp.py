@@ -398,6 +398,29 @@ class _TestTCP:
 
         self.loop.run_until_complete(start_server())
 
+    def test_create_server_11(self):
+        # close() must wake up a pending serve_forever() (gh-602)
+        async def handle_client(reader, writer):
+            pass
+
+        async def start_server():
+            srv = await asyncio.start_server(
+                handle_client,
+                '127.0.0.1', 0,
+                family=socket.AF_INET)
+
+            fut = asyncio.ensure_future(srv.serve_forever())
+            await asyncio.sleep(0)
+            self.assertTrue(srv.is_serving())
+
+            srv.close()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(fut, 5)
+            self.assertFalse(srv.is_serving())
+            await srv.wait_closed()
+
+        self.loop.run_until_complete(start_server())
+
     def test_create_connection_open_con_addr(self):
         async def client(addr):
             reader, writer = await asyncio.open_connection(*addr)
