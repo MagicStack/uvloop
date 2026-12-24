@@ -284,8 +284,9 @@ cdef class UDPTransport(UVBaseTransport):
     # === Public API ===
 
     def sendto(self, data, addr=None):
-        if not data:
-            # Replicating asyncio logic here.
+        if not data and not PY313:
+            # Replicating asyncio logic here: before Python 3.13,
+            # asyncio silently drops empty datagrams (gh-113812).
             return
 
         if self._address:
