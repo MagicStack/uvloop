@@ -10,6 +10,7 @@ import struct
 import sys
 import threading
 import time
+import warnings
 import weakref
 
 from OpenSSL import SSL as openssl_ssl
@@ -584,6 +585,86 @@ class _TestTCP:
                 self.loop.create_connection(
                     lambda: None, host='::', port=0,
                     ssl_handshake_timeout=SSL_HANDSHAKE_TIMEOUT))
+
+    def mock_getaddrinfo(self, *addrs):
+        # Resolve any host name to the given addresses, so that sockets on
+        # the loopback interface can act as different hosts.
+        async def getaddrinfo(*args, **kwargs):
+            return [
+                (socket.AF_INET6 if ':' in addr[0] else socket.AF_INET,
+                 socket.SOCK_STREAM, socket.IPPROTO_TCP, '', addr)
+                for addr in addrs
+            ]
+
+        return unittest.mock.patch.object(
+            self.loop, 'getaddrinfo', getaddrinfo)
+
+    def test_create_connection_failed_no_protocol(self):
+        # asyncio only calls protocol_factory once it has a connection.
+        refused = ('127.0.0.1', tb.find_free_port())
+        factory = unittest.mock.Mock()
+        with self.mock_getaddrinfo(refused, refused):
+            with self.assertRaises(OSError):
+                self.loop.run_until_complete(
+                    self.loop.create_connection(
+                        factory, 'localhost', 80))
+        factory.assert_not_called()
+
+    def test_create_connection_protocol_factory_error(self):
+        if self.implementation == 'asyncio' and sys.version_info < (3, 14, 8):
+            raise unittest.SkipTest(
+                'bug: https://github.com/python/cpython/issues/153133')
+
+        async def client(exc, **kwargs):
+            factory = unittest.mock.Mock(side_effect=exc)
+            with self.assertRaises(exc):
+                await self.loop.create_connection(factory, **kwargs)
+
+        with socket.socket() as srv:
+            srv.bind(('127.0.0.1', 0))
+            srv.listen()
+            host, port = srv.getsockname()
+
+            gc.collect()
+            for exc in (RuntimeError, SystemExit):
+                with self.subTest(exc=exc), \
+                        warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter('ignore')
+                    warnings.simplefilter('always', ResourceWarning)
+
+                    self.loop.run_until_complete(
+                        client(exc, host=host, port=port))
+
+                    sock = socket.create_connection((host, port))
+                    self.loop.run_until_complete(client(exc, sock=sock))
+                    # `sock` must not keep the number of the closed fd.
+                    self.assertEqual(sock.fileno(), -1)
+
+                    # A transport that wasn't closed warns when deallocated.
+                    self.assertEqual([str(w.message) for w in caught], [])
+
+    def test_create_connection_local_addr_family(self):
+        if self.implementation == 'asyncio' and sys.version_info < (3, 10):
+            raise unittest.SkipTest('asyncio tries to bind to any family')
+
+        async def client(addr):
+            tr, _ = await self.loop.create_connection(
+                asyncio.Protocol, *addr, local_addr=('localhost', 0))
+            self.assertEqual(tr.get_extra_info('sockname')[0], '127.0.0.1')
+            tr.close()
+
+        with socket.socket() as srv:
+            srv.bind(('127.0.0.1', 0))
+            srv.listen()
+
+            # The IPv6 local address can't be used to connect to IPv4.
+            with self.mock_getaddrinfo(('::1', 0, 0, 0), ('127.0.0.1', 0)):
+                self.loop.run_until_complete(client(srv.getsockname()))
+
+            with self.mock_getaddrinfo(('::1', 0, 0, 0)):
+                with self.assertRaisesRegex(
+                        OSError, 'no matching local address'):
+                    self.loop.run_until_complete(client(srv.getsockname()))
 
     def test_transport_shutdown(self):
         CNT = 0           # number of clients that were successful
