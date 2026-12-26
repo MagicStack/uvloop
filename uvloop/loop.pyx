@@ -1912,13 +1912,33 @@ cdef class Loop:
         return tr
 
     @cython.iterable_coroutine
+    async def __race_connect_tcp(self, exceptions, infos, laddr_infos, delay):
+        # staggered_race() leaves a reference cycle that keeps the locals of
+        # the calling coroutine alive until the next GC.  So this is separate
+        # from create_connection(), and `exceptions` is released below.
+        try:
+            return (await aio_staggered_race(
+                (
+                    lambda addrinfo=addrinfo: self.__connect_tcp(
+                        exceptions, addrinfo, laddr_infos)
+                    for addrinfo in infos
+                ),
+                delay,
+                loop=self,
+            ))[0]
+        finally:
+            exceptions = None
+
+    @cython.iterable_coroutine
     async def create_connection(self, protocol_factory, host=None, port=None,
                                 *,
                                 ssl=None,
                                 family=0, proto=0, flags=0, sock=None,
                                 local_addr=None, server_hostname=None,
                                 ssl_handshake_timeout=None,
-                                ssl_shutdown_timeout=None):
+                                ssl_shutdown_timeout=None,
+                                happy_eyeballs_delay=None,
+                                interleave=None):
         """Connect to a TCP server.
 
         Create a streaming transport connection to a given Internet host and
@@ -1929,6 +1949,15 @@ cdef class Loop:
         This method is a coroutine which will try to establish the connection
         in the background.  When successful, the coroutine returns a
         (transport, protocol) pair.
+
+        happy_eyeballs_delay is the time in seconds to wait for a connection
+        attempt to complete before starting the next one in parallel, as
+        defined in RFC 8305.  Addresses are tried one by one if not set.
+
+        interleave controls how the resolved addresses are reordered by
+        address family: 0 keeps the order, a positive number is the
+        "First Address Family Count" as defined in RFC 8305.  Defaults to 1
+        if happy_eyeballs_delay is set, or 0 otherwise.
         """
         cdef:
             TCPTransport tr = None
@@ -1962,6 +1991,11 @@ cdef class Loop:
                 raise ValueError(
                     'ssl_shutdown_timeout is only meaningful with ssl')
 
+        if happy_eyeballs_delay is not None and interleave is None:
+            # If using happy eyeballs, default to interleave addresses by
+            # family.
+            interleave = 1
+
         if host is not None or port is not None:
             if sock is not None:
                 raise ValueError(
@@ -1985,17 +2019,26 @@ cdef class Loop:
                     raise OSError(
                         'getaddrinfo() returned empty list for local_addr')
 
+            if interleave:
+                infos = aio_interleave_addrinfos(infos, interleave)
+
             exceptions = []
-            for addrinfo in infos:
-                try:
-                    tr = await self.__connect_tcp(
-                        exceptions, addrinfo, laddr_infos)
-                    break
-                except OSError:
-                    continue
+            if happy_eyeballs_delay is None:
+                for addrinfo in infos:
+                    try:
+                        tr = await self.__connect_tcp(
+                            exceptions, addrinfo, laddr_infos)
+                        break
+                    except OSError:
+                        continue
+            else:
+                tr = await self.__race_connect_tcp(
+                    exceptions, infos, laddr_infos, happy_eyeballs_delay)
 
             if tr is None:
                 exceptions = [exc for sub in exceptions for exc in sub]
+                if not exceptions:
+                    raise TimeoutError('create_connection failed')
                 # If they all have the same str(), raise one.
                 model = str(exceptions[0])
                 if all(str(exc) == model for exc in exceptions):
