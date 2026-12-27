@@ -25,7 +25,8 @@ cdef class UVProcess(UVHandle):
     cdef _init(self, Loop loop, list args, dict env, cwd,
                start_new_session,
                _stdin, _stdout, _stderr, pass_fds,
-               debug_flags, preexec_fn, restore_signals, startupinfo)
+               debug_flags, preexec_fn, restore_signals, startupinfo,
+               bint shell)
 
     cdef _after_fork(self)
 
@@ -36,7 +37,7 @@ cdef class UVProcess(UVHandle):
     cdef _init_files(self, _stdin, _stdout, _stderr)
     cdef _init_options(self, list args, dict env, cwd, start_new_session,
                        _stdin, _stdout, _stderr, bint force_fork,
-                       startupinfo)
+                       startupinfo, bint shell)
 
     cdef _close_after_spawn(self, int fd)
 
@@ -81,4 +82,5 @@ cdef class UVProcessTransport(UVProcess):
                                 debug_flags,
                                 preexec_fn, 
                                 restore_signals, 
-                                startupinfo)
+                                startupinfo,
+                                bint shell)

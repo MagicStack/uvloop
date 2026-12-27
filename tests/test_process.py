@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import gc
+import json
 import os
 import pathlib
 import signal
@@ -48,6 +49,88 @@ class _TestProcess:
         else:
             # psutil.Process().num_fds only available on Unix
             return psutil.Process(os.getpid()).num_fds()
+    def test_process_exec_argument_quoting(self):
+        args = [
+            "don't", "a&b", "a|b", "a>b", "a b", 'literal "quotes"',
+            "C:\\some path\\file.txt", "",
+        ]
+
+        async def test():
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-c",
+                "import json, sys; print(json.dumps(sys.argv[1:]))",
+                *args,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            out, err = await asyncio.wait_for(proc.communicate(), 10)
+            self.assertEqual(proc.returncode, 0, err)
+            self.assertEqual(err, b"")
+            self.assertEqual(json.loads(out), args)
+
+        self.loop.run_until_complete(test())
+
+
+    @unittest.skipUnless(tb.is_windows, "Windows shell quoting")
+    def test_process_shell_windows_quoting(self):
+        commands = [
+            "echo don't",
+            'echo "hello&ver"',
+            'echo "left|more"',
+            'echo "hello>shell-output.txt"',
+            "echo hello>shell-output.txt",
+            "echo a    b",
+            "echo C:\\some path\\file.txt",
+            'echo "%UVLOOP_SHELL_TEST%"',
+            f'"{sys.executable}" -c "print(\'hi\')"',
+            f'"{sys.executable}" -c "print(\'中文🙂\')"',
+        ]
+        env = dict(os.environ, PYTHONUTF8="1", UVLOOP_SHELL_TEST="a&b")
+
+        def output_file(cwd):
+            path = pathlib.Path(cwd, "shell-output.txt")
+            return path.read_bytes() if path.exists() else None
+
+        async def execute(command, cwd):
+            proc = await asyncio.create_subprocess_shell(
+                command, cwd=cwd, env=env,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            try:
+                out, err = await asyncio.wait_for(proc.communicate(), 10)
+            except BaseException:
+                if proc.returncode is None:
+                    proc.kill()
+                await proc.wait()
+                raise
+            return proc.returncode, out, err, output_file(cwd)
+
+        for command in commands:
+            with tempfile.TemporaryDirectory() as cwd:
+                expected = subprocess.run(
+                    command, check=False, shell=True, cwd=cwd, env=env,
+                    capture_output=True, timeout=10,
+                )
+                expected = (
+                    expected.returncode, expected.stdout, expected.stderr,
+                    output_file(cwd),
+                )
+            
+            if self.implementation == "uvloop":
+                actual_commands = (command, command.encode("utf-8"))
+            else:
+                # asyncio doesn't support bytes in windows
+                # it's a uvloop feature explicitly added by 
+                # the winloop author to create unix compatibilty 
+                # in windows. 
+                actual_commands = (command,)
+            for actual_command in actual_commands:
+                with self.subTest(command=actual_command):
+                    with tempfile.TemporaryDirectory() as cwd:
+                        actual = self.loop.run_until_complete(
+                            execute(actual_command, cwd)
+                        )
+                    self.assertEqual(actual, expected)
 
     def test_process_env_1(self):
         async def test():

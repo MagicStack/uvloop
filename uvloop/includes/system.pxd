@@ -73,10 +73,6 @@ cdef extern from "includes/compat.h" nogil:
     int __UVLOOP_STDOUT_BAD
     int __UVLOOP_STDERR_BAD
 
-    # PyCommandLineToArgvW is based on CommandLineToArgvW
-    # it is used for preventing shell corruption with libuv.
-    list PyCommandLineToArgvW(str cmdline) # str -> list[str]
-
 
 cdef extern from "includes/fork_handler.h":
 

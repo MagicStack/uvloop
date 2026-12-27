@@ -116,17 +116,6 @@ cdef inline run_in_context2(context, method, arg1, arg2):
 
 
 
-# XXX: Without this shell corruption can occur when attempting
-# to parse windows shell arguments to send to libuv.
-# libuv is not forgiving when WINDOWS_VERBAITUM_ARGUMENTS flags 
-# have been turned on.
-
-cdef list split_windows_shell_command(object cmd):
-    if isinstance(cmd, bytes):
-        cmd = cmd.decode("utf-8", "surrogateescape")
-    return system.PyCommandLineToArgvW(cmd)
-
-
 
 # Used for deprecation and removal of `loop.create_datagram_endpoint()`'s
 # *reuse_address* parameter
@@ -2831,7 +2820,8 @@ cdef class Loop:
                                       debug_flags,
                                       preexec_fn,
                                       restore_signals,
-                                      startupinfo)
+                                      startupinfo,
+                                      shell)
 
         try:
             await waiter
@@ -2869,17 +2859,15 @@ cdef class Loop:
 
             args = [comspec, b'/c']
 
-            # Should be mentioned that libuv does a bad job at 
-            # parsing windows shell arguments so we needed the shlex 
-            # parser to workaround chinease, unicode, emojis and 
-            # other unicode problems that may arise.
-
-            # XXX: Bringing in other solutions may introduce newer
-            # problems mslex was brought in to try and cure the issue.
-            # SEE: https://github.com/Vizonex/Winloop/issues/153
-
-            args.extend(split_windows_shell_command(cmd))
-
+            # NOTE: subprocess.list2cmdline doesn't 
+            # work here either it just corrupts the shell arguments passed.
+            # so we just quote the command being passed.
+            if isinstance(cmd, bytes):
+                # Developers have Asked for unix support with bytes, 
+                # this is not normally possible in windows.
+                args.append("\"{}\"".format(cmd.decode("utf-8")))
+            else:
+                args.append("\"{}\"".format(cmd))
         return await self.__subprocess_run(protocol_factory, args, shell=True,
                                            **kwargs)
 
