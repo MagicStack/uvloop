@@ -25,7 +25,8 @@ cdef class UVProcess(UVHandle):
     cdef _init(self, Loop loop, list args, dict env,
                cwd, start_new_session,
                _stdin, _stdout, _stderr,  # std* can be defined as macros in C
-               pass_fds, debug_flags, preexec_fn, restore_signals, startupinfo):
+               pass_fds, debug_flags, preexec_fn, restore_signals, startupinfo,
+               bint shell):
 
         global __forking
         if not system.PLATFORM_IS_WINDOWS:
@@ -54,7 +55,7 @@ cdef class UVProcess(UVHandle):
 
         try:
             self._init_options(args, env, cwd, start_new_session,
-                               _stdin, _stdout, _stderr, force_fork, startupinfo)
+                               _stdin, _stdout, _stderr, force_fork, startupinfo, shell)
 
             restore_inheritable = set()
             if pass_fds:
@@ -249,7 +250,8 @@ cdef class UVProcess(UVHandle):
         return ret
 
     cdef _init_options(self, list args, dict env, cwd, start_new_session,
-                       _stdin, _stdout, _stderr, bint force_fork, startupinfo):
+                       _stdin, _stdout, _stderr, bint force_fork, startupinfo,
+                       bint shell):
 
         memset(&self.options, 0, sizeof(uv.uv_process_options_t))
 
@@ -260,6 +262,12 @@ cdef class UVProcess(UVHandle):
         self._init_args(args)
         self.options.file = self.uv_opt_file
         self.options.args = self.uv_opt_args
+
+        if system.PLATFORM_IS_WINDOWS and shell:
+            # cmd.exe receives an already quoted command string, just as
+            # with subprocess.Popen(shell=True). Do not escape it again. 
+            self.options.flags |= uv.UV_PROCESS_WINDOWS_VERBATIM_ARGUMENTS
+
 
         if start_new_session:
             self.options.flags |= uv.UV_PROCESS_DETACHED
@@ -655,7 +663,8 @@ cdef class UVProcessTransport(UVProcess):
                                 debug_flags,
                                 preexec_fn,
                                 restore_signals, 
-                                startupinfo):
+                                startupinfo,
+                                bint shell):
 
         cdef UVProcessTransport handle
         handle = UVProcessTransport.__new__(UVProcessTransport)
@@ -668,7 +677,9 @@ cdef class UVProcessTransport(UVProcess):
                      debug_flags,
                      preexec_fn,
                      restore_signals,
-                     startupinfo)
+                     startupinfo,
+                     shell
+        )
 
         if handle._init_futs:
             handle._stdio_ready = 0

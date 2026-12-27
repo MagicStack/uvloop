@@ -66,7 +66,7 @@ def _libuv_windows_autogen(ext: "uvloop_build_ext"):
     ext.extensions[-1].include_dirs.extend([
         pathlib.Path("vendor", "libuv", "include").as_posix(),
         path.as_posix(),
-        (path / "win").as_posix() 
+        (path / "win").as_posix()
     ])
     ext.extensions[-1].sources += c_files
 
@@ -172,7 +172,6 @@ class uvloop_build_ext(build_ext):
             # Make sure configure and friends are present in case
             # we are building from a git checkout.
             _libuv_autogen(env)
-        
 
         # Copy the libuv tree to build/ so that its build
         # products don't pollute sdist accidentally.
@@ -216,7 +215,7 @@ class uvloop_build_ext(build_ext):
         elif sys.platform.startswith("win"):
             # Skip everything else below we can use CMake to do the job.
             _libuv_windows_autogen(self)
-            
+
         else:
             libuv_lib = os.path.join(LIBUV_BUILD_DIR, '.libs', 'libuv.a')
             if not os.path.exists(libuv_lib):
@@ -283,7 +282,8 @@ setup(
                 "uvloop/loop.pyx",
             ],
             extra_compile_args=MODULES_CFLAGS,
-            define_macros=[("WIN32_LEAN_AND_MEAN", "1"), ("_WIN32_WINNT", "0x0602")] if sys.platform == "win32" else []
+            define_macros=[("WIN32_LEAN_AND_MEAN", "1"), ("_WIN32_WINNT",
+                                                          "0x0602")] if sys.platform == "win32" else []
         ),
     ],
     # setup_requires=setup_requires,
