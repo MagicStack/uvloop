@@ -195,6 +195,11 @@ cdef class UVProcess(UVHandle):
                     system._exit(255)
                     return
             else:
+                # preexec_fn may have changed the uid, e.g. to drop
+                # privileges. Point the UV_PROCESS_SETUID we set to force
+                # the fork path at the current uid, so that libuv's setuid()
+                # call in the child stays a no-op.
+                self.options.uid = uv.getuid()
                 os_close(self._errpipe_write)
         else:
             os_close(self._errpipe_write)

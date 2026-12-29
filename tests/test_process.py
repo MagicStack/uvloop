@@ -154,6 +154,29 @@ class _TestProcess:
             self.fail(
                 'exception in preexec_fn did not kill the child process')
 
+    @unittest.skipUnless(os.geteuid() == 0, 'requires root')
+    def test_process_preexec_fn_3(self):
+        # A preexec_fn that drops root privileges must not make the
+        # spawn fail.
+        uid = gid = 65534
+
+        def drop_privileges():
+            os.setgid(gid)
+            os.setuid(uid)
+
+        async def test():
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, b'-W', b'ignore', b'-c',
+                'import os,sys;sys.stdout.write(str(os.getuid()))',
+                stdout=subprocess.PIPE,
+                preexec_fn=drop_privileges)
+
+            out, _ = await proc.communicate()
+            self.assertEqual(out, str(uid).encode())
+            self.assertEqual(proc.returncode, 0)
+
+        self.loop.run_until_complete(test())
+
     def test_process_executable_1(self):
         async def test():
             proc = await asyncio.create_subprocess_exec(
