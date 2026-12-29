@@ -220,6 +220,15 @@ class _TestBase:
             finished = int(round(self.loop.time() * 1000))
             self.assertGreaterEqual(finished - started, 69)
 
+    def test_call_later_not_early(self):
+        # Refs #739
+        for _ in range(20):
+            started = time.monotonic()
+            self.loop.call_later(0.01, self.loop.stop)
+            time.sleep(0.0005)  # half a tick of libuv's millisecond clock
+            self.loop.run_forever()
+            self.assertGreaterEqual(time.monotonic() - started, 0.01)
+
     def test_call_at(self):
         if (os.environ.get('TRAVIS_OS_NAME')
                 or os.environ.get('GITHUB_WORKFLOW')):
