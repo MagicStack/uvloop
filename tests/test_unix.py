@@ -549,6 +549,45 @@ class _TestUnix:
 
 class Test_UV_Unix(_TestUnix, tb.UVTestCase):
 
+    def test_create_unix_connection_sock_open_fail_fd_leak(self):
+        # Same as test_create_connection_sock_open_fail_fd_leak but for
+        # the create_unix_connection(sock=) path.
+
+        async def test():
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.setblocking(False)
+            fd = sock.fileno()
+            self.loop.add_reader(fd, lambda: None)
+            try:
+                with self.assertRaises(OSError):
+                    await self.loop.create_unix_connection(
+                        asyncio.Protocol, sock=sock)
+
+                leaked = True
+                try:
+                    os.fstat(fd)
+                except OSError:
+                    leaked = False
+                self.assertFalse(
+                    leaked,
+                    'create_unix_connection(sock=) leaked fd {} after '
+                    '_open() failed'.format(fd))
+            finally:
+                try:
+                    self.loop.remove_reader(fd)
+                except Exception:
+                    pass
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+
+        self.loop.run_until_complete(test())
+
     @unittest.skipUnless(hasattr(os, 'fspath'), 'no os.fspath()')
     def test_create_unix_connection_pathlib(self):
         async def run(addr):

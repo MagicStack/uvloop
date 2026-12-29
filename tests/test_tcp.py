@@ -896,6 +896,49 @@ class _TestTCP:
 
 class Test_UV_TCP(_TestTCP, tb.UVTestCase):
 
+    def test_create_connection_sock_open_fail_fd_leak(self):
+        # Regression test for https://github.com/MagicStack/uvloop/issues/802
+        #
+        # If tr._open() fails, libuv has not recorded the fd yet, so
+        # tr._close() cannot close it. Detaching the socket in that case
+        # leaves the fd unowned and leaked.
+
+        async def test():
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.setblocking(False)
+            fd = sock.fileno()
+            # Force uv_tcp_open() to fail with EEXIST while the fd stays open.
+            self.loop.add_reader(fd, lambda: None)
+            try:
+                with self.assertRaises(OSError):
+                    await self.loop.create_connection(
+                        asyncio.Protocol, sock=sock)
+
+                leaked = True
+                try:
+                    os.fstat(fd)
+                except OSError:
+                    leaked = False
+                self.assertFalse(
+                    leaked,
+                    'create_connection(sock=) leaked fd {} after _open() '
+                    'failed'.format(fd))
+            finally:
+                try:
+                    self.loop.remove_reader(fd)
+                except Exception:
+                    pass
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+
+        self.loop.run_until_complete(test())
+
     def test_create_server_buffered_1(self):
         SIZE = 123123
         eof = False

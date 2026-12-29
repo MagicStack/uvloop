@@ -2061,6 +2061,21 @@ cdef class Loop:
                 # FD here because of:
                 # https://github.com/python/asyncio/pull/449
                 tr._open(sock.fileno())
+            except (KeyboardInterrupt, SystemExit):
+                raise
+            except BaseException:
+                # Fix for:
+                #  * https://github.com/MagicStack/uvloop/issues/802
+                # uv_tcp_open() can fail before libuv records the fd
+                # (uv__stream_open() sets TCP_NODELAY first and only then
+                # stores stream->io_watcher.fd). In that case tr._close()
+                # cannot close the fd, so close the socket here instead of
+                # detaching it.
+                tr._close()
+                sock.close()
+                raise
+
+            try:
                 tr._attach_fileobj(sock)
                 tr._init_protocol()
                 await waiter
@@ -2316,6 +2331,15 @@ cdef class Loop:
             tr = UnixTransport.new(self, protocol, None, waiter, context)
             try:
                 tr._open(sock.fileno())
+            except (KeyboardInterrupt, SystemExit):
+                raise
+            except BaseException:
+                # See comments in create_connection() for more information
+                tr._close()
+                sock.close()
+                raise
+
+            try:
                 tr._attach_fileobj(sock)
                 tr._init_protocol()
                 await waiter
