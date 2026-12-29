@@ -29,6 +29,9 @@ jobs:
         exclude:
           - os: 'ubuntu-latest'
             python-version: '3.9'
+        include:
+        - python-version: "3.9"
+          os: ubuntu-24.04
 
     env:
       PIP_DISABLE_PIP_VERSION_CHECK: 1
