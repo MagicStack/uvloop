@@ -177,6 +177,15 @@ cdef class UVBaseTransport(UVSocketHandle):
                 (<Server>server)._detach()
                 self._server = None
 
+    cdef inline _close_on_connect_error(self):
+        # Cancellation can arrive after connection_made() but before the
+        # waiter resumes. Once the protocol has the transport, close it
+        # normally so that connection_lost() runs and pending writes drain.
+        if self._protocol_connected:
+            self.close()
+        else:
+            self._close()
+
     cdef inline _set_server(self, Server server):
         self._server = server
         (<Server>server)._attach()

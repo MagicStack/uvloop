@@ -738,6 +738,42 @@ class _TestTCP:
         with s1, s2:
             loop.run_until_complete(test())
 
+    def test_create_connection_cancel_in_connection_made(self):
+        async def client(**kwargs):
+            lost = []
+
+            class Protocol(asyncio.Protocol):
+                def connection_made(self, transport):
+                    self.transport = transport
+                    task.cancel()
+
+                def connection_lost(self, exc):
+                    lost.append(exc)
+
+            protocol = Protocol()
+            task = self.loop.create_task(
+                self.loop.create_connection(lambda: protocol, **kwargs))
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+            # close() schedules connection_lost on the next loop turn.
+            await asyncio.sleep(0)
+            self.assertTrue(protocol.transport.is_closing())
+            self.assertEqual(lost, [None])
+
+        with socket.socket() as server:
+            server.bind(('127.0.0.1', 0))
+            server.listen(1)
+            host, port = server.getsockname()
+            self.loop.run_until_complete(client(host=host, port=port))
+
+        # create_connection dispatches AF_UNIX sockets to
+        # create_unix_connection.
+        sock, peer = socket.socketpair()
+        with sock, peer:
+            self.loop.run_until_complete(client(sock=sock))
+            self.assertEqual(sock.fileno(), -1)
+
     def test_create_connection_sock_cancel_detaches(self):
         async def client(addr):
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

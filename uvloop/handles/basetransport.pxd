@@ -35,6 +35,7 @@ cdef class UVBaseTransport(UVSocketHandle):
     cdef _fatal_error(self, exc, throw, reason=?)
     cdef _close(self)
 
+    cdef inline _close_on_connect_error(self)
     cdef inline _set_server(self, Server server)
     cdef inline _set_waiter(self, object waiter)
 
