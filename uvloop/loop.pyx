@@ -1851,13 +1851,94 @@ cdef class Loop:
         return server
 
     @cython.iterable_coroutine
+    async def __resolve_tcp(self, host, port, family, proto, flags):
+        # Like asyncio, don't call `getaddrinfo()` if the host is already an
+        # IP address, as it may be overridden to only resolve host names.
+        addr = __static_getaddrinfo_pyaddr(
+            host, port, family, uv.SOCK_STREAM, proto, flags)
+        if addr is not None:
+            return [addr]
+
+        return await self.getaddrinfo(
+            host, port, family=family, type=uv.SOCK_STREAM,
+            proto=proto, flags=flags)
+
+    @cython.iterable_coroutine
+    async def __connect_tcp(self, exceptions, addrinfo, laddr_infos):
+        """Create, bind and connect one TCP transport."""
+        cdef:
+            TCPTransport tr
+            system.sockaddr_storage addr
+
+        my_exceptions = []
+        exceptions.append(my_exceptions)
+        family, _, _, _, pyaddr = addrinfo
+
+        waiter = self._new_future()
+        # create_connection() sets the actual protocol after connecting.
+        tr = TCPTransport.new(self, aio_BaseProtocol(), None, waiter, None)
+        try:
+            if laddr_infos is not None:
+                for lfamily, _, _, _, laddr in laddr_infos:
+                    if lfamily != family:
+                        continue
+                    try:
+                        __convert_pyaddr_to_sockaddr(
+                            family, laddr, <system.sockaddr*>&addr)
+                        tr.bind(<system.sockaddr*>&addr)
+                        break
+                    except OSError as exc:
+                        my_exceptions.append(exc)
+                else:
+                    if my_exceptions:
+                        raise my_exceptions.pop()
+                    raise OSError(
+                        f'no matching local address with {family=} found')
+
+            __convert_pyaddr_to_sockaddr(
+                family, pyaddr, <system.sockaddr*>&addr)
+            tr.connect(<system.sockaddr*>&addr)
+            await waiter
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except OSError as exc:
+            tr._close()
+            my_exceptions.append(exc)
+            raise
+        except BaseException:
+            tr._close()
+            raise
+
+        return tr
+
+    @cython.iterable_coroutine
+    async def __race_connect_tcp(self, exceptions, infos, laddr_infos, delay):
+        # staggered_race() leaves a reference cycle that keeps the locals of
+        # the calling coroutine alive until the next GC.  So this is separate
+        # from create_connection(), and `exceptions` is released below.
+        try:
+            return (await aio_staggered_race(
+                (
+                    lambda addrinfo=addrinfo: self.__connect_tcp(
+                        exceptions, addrinfo, laddr_infos)
+                    for addrinfo in infos
+                ),
+                delay,
+                loop=self,
+            ))[0]
+        finally:
+            exceptions = None
+
+    @cython.iterable_coroutine
     async def create_connection(self, protocol_factory, host=None, port=None,
                                 *,
                                 ssl=None,
                                 family=0, proto=0, flags=0, sock=None,
                                 local_addr=None, server_hostname=None,
                                 ssl_handshake_timeout=None,
-                                ssl_shutdown_timeout=None):
+                                ssl_shutdown_timeout=None,
+                                happy_eyeballs_delay=None,
+                                interleave=None):
         """Connect to a TCP server.
 
         Create a streaming transport connection to a given Internet host and
@@ -1868,22 +1949,18 @@ cdef class Loop:
         This method is a coroutine which will try to establish the connection
         in the background.  When successful, the coroutine returns a
         (transport, protocol) pair.
+
+        happy_eyeballs_delay is the time in seconds to wait for a connection
+        attempt to complete before starting the next one in parallel, as
+        defined in RFC 8305.  Addresses are tried one by one if not set.
+
+        interleave controls how the resolved addresses are reordered by
+        address family: 0 keeps the order, a positive number is the
+        "First Address Family Count" as defined in RFC 8305.  Defaults to 1
+        if happy_eyeballs_delay is set, or 0 otherwise.
         """
         cdef:
-            AddrInfo ai_local = None
-            AddrInfo ai_remote
-            TCPTransport tr
-
-            system.addrinfo *rai = NULL
-            system.addrinfo *lai = NULL
-
-            system.addrinfo *rai_iter = NULL
-            system.addrinfo *lai_iter = NULL
-
-            system.addrinfo rai_static
-            system.sockaddr_storage rai_addr_static
-            system.addrinfo lai_static
-            system.sockaddr_storage lai_addr_static
+            TCPTransport tr = None
 
             object app_protocol
             object app_transport
@@ -1898,23 +1975,12 @@ cdef class Loop:
                 protocol_factory, None,
                 sock=sock, ssl=ssl, server_hostname=server_hostname)
 
-        app_protocol = protocol = protocol_factory()
-        ssl_waiter = None
-        context = Context_CopyCurrent()
         if ssl:
             if server_hostname is None:
                 if not host:
                     raise ValueError('You must set server_hostname '
                                      'when using ssl without a host')
                 server_hostname = host
-
-            ssl_waiter = self._new_future()
-            sslcontext = None if isinstance(ssl, bool) else ssl
-            protocol = SSLProtocol(
-                self, app_protocol, sslcontext, ssl_waiter,
-                False, server_hostname,
-                ssl_handshake_timeout=ssl_handshake_timeout,
-                ssl_shutdown_timeout=ssl_shutdown_timeout)
         else:
             if server_hostname is not None:
                 raise ValueError('server_hostname is only meaningful with ssl')
@@ -1925,114 +1991,54 @@ cdef class Loop:
                 raise ValueError(
                     'ssl_shutdown_timeout is only meaningful with ssl')
 
+        if happy_eyeballs_delay is not None and interleave is None:
+            # If using happy eyeballs, default to interleave addresses by
+            # family.
+            interleave = 1
+
         if host is not None or port is not None:
             if sock is not None:
                 raise ValueError(
                     'host/port and sock can not be specified at the same time')
 
-            fs = []
-            f1 = f2 = None
+            infos = await self.__resolve_tcp(
+                host, port, family, proto, flags)
+            if not infos:
+                raise OSError('getaddrinfo() returned empty list')
 
-            addr = __static_getaddrinfo(
-                host, port, family, uv.SOCK_STREAM,
-                proto, <system.sockaddr*>&rai_addr_static)
-
-            if addr is None:
-                f1 = self._getaddrinfo(
-                    host, port, family,
-                    uv.SOCK_STREAM, proto, flags,
-                    0)  # 0 == don't unpack
-
-                fs.append(f1)
-            else:
-                rai_static.ai_addr = <system.sockaddr*>&rai_addr_static
-                rai_static.ai_next = NULL
-                rai = &rai_static
-
+            laddr_infos = None
             if local_addr is not None:
                 if not isinstance(local_addr, (tuple, list)) or \
                         len(local_addr) != 2:
                     raise ValueError(
                         'local_addr must be a tuple of host and port')
 
-                addr = __static_getaddrinfo(
-                    local_addr[0], local_addr[1],
-                    family, uv.SOCK_STREAM,
-                    proto, <system.sockaddr*>&lai_addr_static)
-                if addr is None:
-                    f2 = self._getaddrinfo(
-                        local_addr[0], local_addr[1], family,
-                        uv.SOCK_STREAM, proto, flags,
-                        0)  # 0 == don't unpack
-
-                    fs.append(f2)
-                else:
-                    lai_static.ai_addr = <system.sockaddr*>&lai_addr_static
-                    lai_static.ai_next = NULL
-                    lai = &lai_static
-
-            if len(fs):
-                await aio_wait(fs)
-
-            if rai is NULL:
-                ai_remote = f1.result()
-                if ai_remote.data is NULL:
-                    raise OSError('getaddrinfo() returned empty list')
-                rai = ai_remote.data
-
-            if lai is NULL and f2 is not None:
-                ai_local = f2.result()
-                if ai_local.data is NULL:
+                laddr_infos = await self.__resolve_tcp(
+                    local_addr[0], local_addr[1], family, proto, flags)
+                if not laddr_infos:
                     raise OSError(
                         'getaddrinfo() returned empty list for local_addr')
-                lai = ai_local.data
+
+            if interleave:
+                infos = aio_interleave_addrinfos(infos, interleave)
 
             exceptions = []
-            rai_iter = rai
-            while rai_iter is not NULL:
-                tr = None
-                try:
-                    waiter = self._new_future()
-                    tr = TCPTransport.new(self, protocol, None, waiter,
-                                          context)
-
-                    if lai is not NULL:
-                        lai_iter = lai
-                        while lai_iter is not NULL:
-                            try:
-                                tr.bind(lai_iter.ai_addr)
-                                break
-                            except OSError as exc:
-                                exceptions.append(exc)
-                            lai_iter = lai_iter.ai_next
-                        else:
-                            tr._close()
-                            tr = None
-
-                            rai_iter = rai_iter.ai_next
-                            continue
-
-                    tr.connect(rai_iter.ai_addr)
-                    await waiter
-
-                except OSError as exc:
-                    if tr is not None:
-                        tr._close()
-                        tr = None
-                    exceptions.append(exc)
-                except (KeyboardInterrupt, SystemExit):
-                    raise
-                except BaseException:
-                    if tr is not None:
-                        tr._close()
-                        tr = None
-                    raise
-                else:
-                    break
-
-                rai_iter = rai_iter.ai_next
-
+            if happy_eyeballs_delay is None:
+                for addrinfo in infos:
+                    try:
+                        tr = await self.__connect_tcp(
+                            exceptions, addrinfo, laddr_infos)
+                        break
+                    except OSError:
+                        continue
             else:
+                tr = await self.__race_connect_tcp(
+                    exceptions, infos, laddr_infos, happy_eyeballs_delay)
+
+            if tr is None:
+                exceptions = [exc for sub in exceptions for exc in sub]
+                if not exceptions:
+                    raise TimeoutError('create_connection failed')
                 # If they all have the same str(), raise one.
                 model = str(exceptions[0])
                 if all(str(exc) == model for exc in exceptions):
@@ -2053,26 +2059,46 @@ cdef class Loop:
             # we want Python socket object to notice that.
             sock.setblocking(False)
 
-            waiter = self._new_future()
-            tr = TCPTransport.new(self, protocol, None, waiter, context)
-            try:
+            tr = TCPTransport.new(self, aio_BaseProtocol(), None, None, None)
+
+        try:
+            if sock is not None:
                 # libuv will make socket non-blocking
                 # We are not detaching the PSO from the now-libuv-managed
                 # FD here because of:
                 # https://github.com/python/asyncio/pull/449
                 tr._open(sock.fileno())
                 tr._attach_fileobj(sock)
-                tr._init_protocol()
-                await waiter
-            except (KeyboardInterrupt, SystemExit):
-                raise
-            except BaseException:
-                # It's OK to call `_close()` here, as opposed to
-                # `_force_close()` or `close()` as we want to terminate the
-                # transport immediately.  The `waiter` can only be waken
-                # up in `Transport._call_connection_made()`, and calling
-                # `_close()` before it is fine.
-                tr._close()
+
+            app_protocol = protocol = protocol_factory()
+            # Copy the context after calling protocol_factory(), so that the
+            # protocol sees the context variables set by it.
+            tr.context = context = Context_CopyCurrent()
+            if ssl:
+                ssl_waiter = self._new_future()
+                sslcontext = None if isinstance(ssl, bool) else ssl
+                protocol = SSLProtocol(
+                    self, app_protocol, sslcontext, ssl_waiter,
+                    False, server_hostname,
+                    ssl_handshake_timeout=ssl_handshake_timeout,
+                    ssl_shutdown_timeout=ssl_shutdown_timeout)
+
+            waiter = self._new_future()
+            tr._set_protocol(protocol)
+            tr._set_waiter(waiter)
+            tr._init_protocol()
+            await waiter
+        except BaseException:
+            # Also clean up on KeyboardInterrupt and SystemExit, as they can
+            # be raised by protocol_factory() while the socket is open.
+            #
+            # It's OK to call `_close()` here, as opposed to
+            # `_force_close()` or `close()` as we want to terminate the
+            # transport immediately.  The `waiter` can only be waken
+            # up in `Transport._call_connection_made()`, and calling
+            # `_close()` before it is fine.
+            tr._close()
+            if sock is not None:
                 # Fix for:
                 #  * https://github.com/MagicStack/uvloop/issues/645
                 #  * https://github.com/MagicStack/uvloop/issues/738
@@ -2082,7 +2108,7 @@ cdef class Loop:
                 # connection under load. So we detach the PSO from the
                 # already-closed FD here.
                 sock.detach()
-                raise
+            raise
 
         if ssl:
             app_transport = protocol._get_app_transport(context)

@@ -221,7 +221,12 @@ cdef void __tcp_connect_callback(
         exc = None
 
     try:
-        transport._on_connect(exc)
+        if exc is None:
+            # loop.create_connection() calls `_init_protocol()` itself, as
+            # the protocol is only created after connecting.
+            transport._wakeup_waiter()
+        else:
+            transport._on_connect(exc)
     except BaseException as ex:
         wrapper.transport._fatal_error(ex, False)
     finally:

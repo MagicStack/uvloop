@@ -1,5 +1,6 @@
 import asyncio
 import asyncio.sslproto
+import contextlib
 import gc
 import os
 import select
@@ -10,7 +11,10 @@ import struct
 import sys
 import threading
 import time
+import warnings
 import weakref
+
+import psutil
 
 from OpenSSL import SSL as openssl_ssl
 from uvloop import _testbase as tb
@@ -584,6 +588,255 @@ class _TestTCP:
                 self.loop.create_connection(
                     lambda: None, host='::', port=0,
                     ssl_handshake_timeout=SSL_HANDSHAKE_TIMEOUT))
+
+    def mock_getaddrinfo(self, *addrs):
+        # Resolve any host name to the given addresses, so that sockets on
+        # the loopback interface can act as different hosts.
+        async def getaddrinfo(*args, **kwargs):
+            return [
+                (socket.AF_INET6 if ':' in addr[0] else socket.AF_INET,
+                 socket.SOCK_STREAM, socket.IPPROTO_TCP, '', addr)
+                for addr in addrs
+            ]
+
+        return unittest.mock.patch.object(
+            self.loop, 'getaddrinfo', getaddrinfo)
+
+    @contextlib.contextmanager
+    def unresponsive_server(self):
+        # Linux drops SYNs while the accept queue is full, so connecting to
+        # this server hangs until its only queued connection is accepted.
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            sock.listen(0)
+            with socket.create_connection(sock.getsockname()):
+                yield sock
+
+    def get_num_fds(self):
+        return psutil.Process(os.getpid()).num_fds()
+
+    @unittest.skipUnless(tb.has_IPv6, 'no IPv6')
+    def test_create_connection_interleave(self):
+        async def client(**kwargs):
+            tr, _ = await self.loop.create_connection(
+                asyncio.Protocol, 'localhost', 80, **kwargs)
+            peername = tr.get_extra_info('peername')
+            tr.close()
+            return peername
+
+        with socket.socket() as srv4, \
+                socket.socket(socket.AF_INET6) as srv6:
+            srv4.bind(('127.0.0.1', 0))
+            srv4.listen()
+            srv6.bind(('::1', 0))
+            srv6.listen()
+            refused = ('127.0.0.1', tb.find_free_port())
+
+            # The first address always fails, so the server we end up
+            # connected to is the one that was tried second.
+            for kwargs, second in [
+                ({}, srv4),
+                ({'interleave': 0}, srv4),
+                ({'interleave': 1}, srv6),
+                ({'interleave': 2}, srv4),
+                ({'happy_eyeballs_delay': 0.1}, srv6),
+                ({'happy_eyeballs_delay': 0.1, 'interleave': 0}, srv4),
+            ]:
+                with self.subTest(**kwargs), self.mock_getaddrinfo(
+                        refused, srv4.getsockname(), srv6.getsockname()):
+                    self.assertEqual(
+                        self.loop.run_until_complete(client(**kwargs)),
+                        second.getsockname())
+
+    def test_create_connection_happy_eyeballs_refused(self):
+        async def client():
+            # A failed attempt must start the next one immediately instead
+            # of waiting for happy_eyeballs_delay.
+            tr, _ = await asyncio.wait_for(
+                self.loop.create_connection(
+                    asyncio.Protocol, 'localhost', 80,
+                    happy_eyeballs_delay=60),
+                timeout=5)
+            self.assertEqual(
+                tr.get_extra_info('peername'), srv.getsockname())
+            tr.close()
+
+        with socket.socket() as srv:
+            srv.bind(('127.0.0.1', 0))
+            srv.listen()
+            refused = ('127.0.0.1', tb.find_free_port())
+
+            with self.mock_getaddrinfo(refused, srv.getsockname()):
+                self.loop.run_until_complete(client())
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux only test')
+    def test_create_connection_happy_eyeballs_unresponsive(self):
+        async def client():
+            tr, _ = await asyncio.wait_for(
+                self.loop.create_connection(
+                    asyncio.Protocol, 'localhost', 80,
+                    happy_eyeballs_delay=0.1),
+                timeout=5)
+            self.assertEqual(
+                tr.get_extra_info('peername'), srv.getsockname())
+            tr.close()
+
+        with self.unresponsive_server() as dead, socket.socket() as srv:
+            srv.bind(('127.0.0.1', 0))
+            srv.listen()
+
+            with self.mock_getaddrinfo(
+                    dead.getsockname(), srv.getsockname()):
+                self.loop.run_until_complete(client())
+                self.run_loop_briefly()
+                num_fds_1 = self.get_num_fds()
+                self.loop.run_until_complete(client())
+                self.run_loop_briefly()
+                num_fds_2 = self.get_num_fds()
+
+            # The attempt that lost must not be left connecting.
+            self.assertEqual(num_fds_1, num_fds_2)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux only test')
+    def test_create_connection_happy_eyeballs_two_winners(self):
+        # If two attempts complete in the same loop iteration, only one of
+        # them can be used, and the protocol must never see the other one.
+        protocols = []
+
+        class Proto(asyncio.Protocol):
+            def __init__(self):
+                self.transports = []
+                protocols.append(self)
+
+            def connection_made(self, tr):
+                self.transports.append(tr)
+
+        async def client(srv1, srv2):
+            task = asyncio.ensure_future(
+                self.loop.create_connection(
+                    Proto, 'localhost', 80, happy_eyeballs_delay=0.05))
+            await asyncio.sleep(0.2)
+
+            # Both attempts are pending now.  Let the servers respond, and
+            # block the loop until SYNs are retransmitted (after 1 second)
+            # so that it finds both sockets connected at once.
+            srv1.accept()[0].close()
+            srv2.accept()[0].close()
+            time.sleep(1.5)
+
+            tr, pr = await asyncio.wait_for(task, timeout=5)
+            self.assertEqual(protocols, [pr])
+            self.assertEqual(pr.transports, [tr])
+
+            # Both servers have a new client, but only one is still there.
+            srv1.settimeout(5)
+            srv2.settimeout(5)
+            conn1, conn2 = srv1.accept()[0], srv2.accept()[0]
+            with conn1, conn2:
+                await asyncio.sleep(0.1)
+                closed, _, _ = select.select([conn1, conn2], [], [], 0)
+                self.assertEqual(len(closed), 1)
+                self.assertEqual(closed[0].recv(1), b'')
+                tr.close()
+
+        with self.unresponsive_server() as srv1, \
+                self.unresponsive_server() as srv2, \
+                self.mock_getaddrinfo(
+                    srv1.getsockname(), srv2.getsockname()), \
+                tb.silence_long_exec_warning():
+            self.loop.run_until_complete(client(srv1, srv2))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux only test')
+    def test_create_connection_happy_eyeballs_cancel(self):
+        async def client():
+            with self.assertRaises(asyncio.TimeoutError):
+                await asyncio.wait_for(
+                    self.loop.create_connection(
+                        asyncio.Protocol, 'localhost', 80,
+                        happy_eyeballs_delay=0.05),
+                    timeout=0.2)
+
+        with self.unresponsive_server() as srv1, \
+                self.unresponsive_server() as srv2:
+            with self.mock_getaddrinfo(
+                    srv1.getsockname(), srv2.getsockname()):
+                self.loop.run_until_complete(client())
+                self.run_loop_briefly()
+                num_fds_1 = self.get_num_fds()
+                self.loop.run_until_complete(client())
+                self.run_loop_briefly()
+                num_fds_2 = self.get_num_fds()
+
+            self.assertEqual(num_fds_1, num_fds_2)
+
+    def test_create_connection_failed_no_protocol(self):
+        # asyncio only calls protocol_factory once it has a connection.
+        refused = ('127.0.0.1', tb.find_free_port())
+        for kwargs in ({}, {'happy_eyeballs_delay': 0.1}):
+            factory = unittest.mock.Mock()
+            with self.subTest(**kwargs), \
+                    self.mock_getaddrinfo(refused, refused):
+                with self.assertRaises(OSError):
+                    self.loop.run_until_complete(
+                        self.loop.create_connection(
+                            factory, 'localhost', 80, **kwargs))
+                factory.assert_not_called()
+
+    def test_create_connection_protocol_factory_error(self):
+        if self.implementation == 'asyncio' and sys.version_info < (3, 14, 8):
+            raise unittest.SkipTest(
+                'bug: https://github.com/python/cpython/issues/153133')
+
+        async def client(exc, **kwargs):
+            factory = unittest.mock.Mock(side_effect=exc)
+            with self.assertRaises(exc):
+                await self.loop.create_connection(factory, **kwargs)
+
+        with socket.socket() as srv:
+            srv.bind(('127.0.0.1', 0))
+            srv.listen()
+            host, port = srv.getsockname()
+
+            gc.collect()
+            for exc in (RuntimeError, SystemExit):
+                with self.subTest(exc=exc), \
+                        warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter('ignore')
+                    warnings.simplefilter('always', ResourceWarning)
+
+                    self.loop.run_until_complete(
+                        client(exc, host=host, port=port))
+
+                    sock = socket.create_connection((host, port))
+                    self.loop.run_until_complete(client(exc, sock=sock))
+                    # `sock` must not keep the number of the closed fd.
+                    self.assertEqual(sock.fileno(), -1)
+
+                    # A transport that wasn't closed warns when deallocated.
+                    self.assertEqual([str(w.message) for w in caught], [])
+
+    def test_create_connection_local_addr_family(self):
+        if self.implementation == 'asyncio' and sys.version_info < (3, 10):
+            raise unittest.SkipTest('asyncio tries to bind to any family')
+
+        async def client(addr):
+            tr, _ = await self.loop.create_connection(
+                asyncio.Protocol, *addr, local_addr=('localhost', 0))
+            self.assertEqual(tr.get_extra_info('sockname')[0], '127.0.0.1')
+            tr.close()
+
+        with socket.socket() as srv:
+            srv.bind(('127.0.0.1', 0))
+            srv.listen()
+
+            # The IPv6 local address can't be used to connect to IPv4.
+            with self.mock_getaddrinfo(('::1', 0, 0, 0), ('127.0.0.1', 0)):
+                self.loop.run_until_complete(client(srv.getsockname()))
+
+            with self.mock_getaddrinfo(('::1', 0, 0, 0)):
+                with self.assertRaisesRegex(
+                        OSError, 'no matching local address'):
+                    self.loop.run_until_complete(client(srv.getsockname()))
 
     def test_transport_shutdown(self):
         CNT = 0           # number of clients that were successful

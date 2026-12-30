@@ -495,6 +495,37 @@ class _ContextBaseTests(tb.SSLTestCase):
 
         self._run_server_test(test, use_ssl='yes')
 
+    def test_create_connection_protocol_factory_context(self):
+        if self.implementation == 'asyncio' and sys.version_info >= (3, 15):
+            # https://github.com/python/cpython/pull/141158
+            raise unittest.SkipTest(
+                'asyncio copies the context before calling protocol_factory')
+
+        async def test(cvar, proto, use_tcp, family, addr, **_):
+            def factory():
+                self.assertEqual(cvar.get(), 'inner')
+                cvar.set('factory')
+                return proto
+
+            ss = socket.socket(family)
+            with ss:
+                ss.bind(addr)
+                ss.listen(1)
+
+                if use_tcp:
+                    await self.loop.create_connection(factory, *addr)
+                else:
+                    await self.loop.create_unix_connection(factory, addr)
+
+                try:
+                    self.assertEqual(await proto.connection_made_fut,
+                                     'factory')
+                finally:
+                    proto.transport.close()
+                    await proto.done
+
+        self._run_test(test)
+
     def test_create_connection_protocol(self):
         async def test(cvar, proto, addr, sslctx, client_sslctx, family,
                        use_sock, use_ssl, use_tcp):

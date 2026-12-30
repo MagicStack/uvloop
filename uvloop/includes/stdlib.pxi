@@ -3,7 +3,7 @@
 
 import asyncio, asyncio.log, asyncio.base_events, \
        asyncio.sslproto, asyncio.coroutines, \
-       asyncio.futures, asyncio.transports
+       asyncio.futures, asyncio.staggered, asyncio.transports
 import collections.abc
 import concurrent.futures
 import errno
@@ -46,6 +46,8 @@ cdef aio_debug_wrapper = getattr(asyncio.coroutines, 'debug_wrapper', None)
 cdef aio_AbstractChildWatcher = getattr(asyncio, "AbstractChildWatcher", ())
 cdef aio_Transport = asyncio.Transport
 cdef aio_FlowControlMixin = asyncio.transports._FlowControlMixin
+cdef aio_interleave_addrinfos = asyncio.base_events._interleave_addrinfos
+cdef aio_staggered_race = asyncio.staggered.staggered_race
 
 cdef col_deque = collections.deque
 cdef col_Iterable = collections.abc.Iterable
