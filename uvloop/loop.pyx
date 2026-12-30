@@ -48,7 +48,6 @@ include "includes/stdlib.pxi"
 include "errors.pyx"
 
 cdef:
-    int PY39 = PY_VERSION_HEX >= 0x03090000
     int PY311 = PY_VERSION_HEX >= 0x030b0000
     int PY313 = PY_VERSION_HEX >= 0x030d0000
     uint64_t MAX_SLEEP = 3600 * 24 * 365 * 100
@@ -2062,6 +2061,7 @@ cdef class Loop:
                 # FD here because of:
                 # https://github.com/python/asyncio/pull/449
                 tr._open(sock.fileno())
+                tr._attach_fileobj(sock)
                 tr._init_protocol()
                 await waiter
             except (KeyboardInterrupt, SystemExit):
@@ -2083,8 +2083,6 @@ cdef class Loop:
                 # already-closed FD here.
                 sock.detach()
                 raise
-
-            tr._attach_fileobj(sock)
 
         if ssl:
             app_transport = protocol._get_app_transport(context)
@@ -2318,6 +2316,7 @@ cdef class Loop:
             tr = UnixTransport.new(self, protocol, None, waiter, context)
             try:
                 tr._open(sock.fileno())
+                tr._attach_fileobj(sock)
                 tr._init_protocol()
                 await waiter
             except (KeyboardInterrupt, SystemExit):
@@ -2327,8 +2326,6 @@ cdef class Loop:
                 tr._close()
                 sock.detach()
                 raise
-
-            tr._attach_fileobj(sock)
 
         if ssl:
             app_transport = protocol._get_app_transport(Context_CopyCurrent())
@@ -3339,15 +3336,9 @@ class _SyncSocketReaderFuture(aio_Future):
             self.__loop.remove_reader(self.__sock)
             self.__sock = None
 
-    if PY39:
-        def cancel(self, msg=None):
-            self.__remove_reader()
-            aio_Future.cancel(self, msg=msg)
-
-    else:
-        def cancel(self):
-            self.__remove_reader()
-            aio_Future.cancel(self)
+    def cancel(self, msg=None):
+        self.__remove_reader()
+        aio_Future.cancel(self, msg=msg)
 
 
 class _SyncSocketWriterFuture(aio_Future):
@@ -3362,15 +3353,9 @@ class _SyncSocketWriterFuture(aio_Future):
             self.__loop.remove_writer(self.__sock)
             self.__sock = None
 
-    if PY39:
-        def cancel(self, msg=None):
-            self.__remove_writer()
-            aio_Future.cancel(self, msg=msg)
-
-    else:
-        def cancel(self):
-            self.__remove_writer()
-            aio_Future.cancel(self)
+    def cancel(self, msg=None):
+        self.__remove_writer()
+        aio_Future.cancel(self, msg=msg)
 
 
 include "cbhandles.pyx"
