@@ -1783,6 +1783,69 @@ class _TestSSL(tb.SSLTestCase):
         elif connection_made_called:
             self.fail("unexpected call to connection_made()")
 
+    def test_start_tls_handshake_connection_lost(self):
+        if self.implementation == 'asyncio':
+            raise unittest.SkipTest()
+
+        client_sslctx = self._create_client_ssl_context()
+
+        def server(sock):
+            sock.recv(1024)
+            sock.close()
+
+        async def client(addr):
+            lost = self.loop.create_future()
+            calls = []
+
+            class ClientProto(asyncio.Protocol):
+                def connection_made(self, transport):
+                    calls.append('made')
+
+                def connection_lost(self, exc):
+                    calls.append('lost')
+                    if not lost.done():
+                        lost.set_result(exc)
+
+            tr, proto = await self.loop.create_connection(
+                ClientProto, *addr)
+            try:
+                with self.assertRaises(ConnectionResetError):
+                    await self.loop.start_tls(
+                        tr, proto, client_sslctx, server_hostname='')
+                exc = await asyncio.wait_for(lost, 5)
+                self.assertIsInstance(exc, ConnectionResetError)
+                await asyncio.sleep(0)
+                self.assertEqual(calls, ['made', 'lost'])
+            finally:
+                tr.close()
+
+        with self.tcp_server(server, max_clients=1) as srv:
+            self.loop.run_until_complete(client(srv.addr))
+
+    def test_stream_start_tls_handshake_connection_lost(self):
+        if (self.implementation == 'asyncio'
+                or not hasattr(asyncio.StreamWriter, 'start_tls')):
+            raise unittest.SkipTest()
+
+        client_sslctx = self._create_client_ssl_context()
+
+        def server(sock):
+            sock.recv(1024)
+            sock.close()
+
+        async def client(addr):
+            _, writer = await asyncio.open_connection(*addr)
+            try:
+                with self.assertRaises(ConnectionResetError):
+                    await writer.start_tls(client_sslctx, server_hostname='')
+            finally:
+                writer.close()
+            with self.assertRaises(ConnectionResetError):
+                await asyncio.wait_for(writer.wait_closed(), 5)
+
+        with self.tcp_server(server, max_clients=1) as srv:
+            self.loop.run_until_complete(client(srv.addr))
+
     def test_ssl_connect_accepted_socket(self):
         if hasattr(ssl, 'PROTOCOL_TLS_SERVER'):
             server_proto = ssl.PROTOCOL_TLS_SERVER

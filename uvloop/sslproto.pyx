@@ -337,11 +337,12 @@ cdef class SSLProtocol:
         if self._app_transport is not None:
             self._app_transport._closed = True
 
-        if self._state != DO_HANDSHAKE:
-            if self._app_state == STATE_CON_MADE or \
-                    self._app_state == STATE_EOF:
-                self._app_state = STATE_CON_LOST
-                self._loop.call_soon(self._app_protocol.connection_lost, exc)
+        # start_tls() upgrades an already-connected application protocol.
+        # Notify it even if the TLS handshake has not completed.
+        if self._app_state == STATE_CON_MADE or \
+                self._app_state == STATE_EOF:
+            self._app_state = STATE_CON_LOST
+            self._loop.call_soon(self._app_protocol.connection_lost, exc)
         self._set_state(UNWRAPPED)
         self._transport = None
         self._app_transport = None
