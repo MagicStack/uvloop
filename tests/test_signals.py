@@ -295,6 +295,41 @@ finally:
 
         self.loop.run_until_complete(runner())
 
+    def test_signals_received_while_loop_is_stopped(self):
+        # Isolate the process-global signal dispositions and wakeup fd.
+        prog = r"""
+import asyncio
+import os
+import signal
+import uvloop
+
+loop = """ + self.NEW_LOOP + r"""
+received = []
+try:
+    loop.add_signal_handler(signal.SIGUSR1, received.append, 1)
+    loop.add_signal_handler(signal.SIGUSR2, received.append, 2)
+    os.kill(os.getpid(), signal.SIGUSR1)
+    os.kill(os.getpid(), signal.SIGUSR2)
+    loop.run_until_complete(asyncio.sleep(0.05))
+    assert sorted(received) == [1, 2], received
+
+    os.kill(os.getpid(), signal.SIGUSR1)
+    loop.run_until_complete(asyncio.sleep(0.05))
+    assert sorted(received) == [1, 1, 2], received
+
+    # A later live signal is a separate delivery, and another run
+    # without signals must not replay any already delivered callback.
+    loop.call_soon(os.kill, os.getpid(), signal.SIGUSR1)
+    loop.run_until_complete(asyncio.sleep(0.05))
+    assert sorted(received) == [1, 1, 1, 2], received
+    loop.run_until_complete(asyncio.sleep(0))
+    assert sorted(received) == [1, 1, 1, 2], received
+finally:
+    loop.close()
+"""
+        subprocess.run([sys.executable, '-c', prog],
+                       check=True, timeout=10)
+
     def test_signals_invalid_signal(self):
         with self.assertRaisesRegex(RuntimeError,
                                     'sig {} cannot be caught'.format(
@@ -386,6 +421,83 @@ run()
 
 class Test_UV_Signals(_TestSignal, tb.UVTestCase):
     NEW_LOOP = 'uvloop.new_event_loop()'
+
+    def test_signals_during_wakeup_fd_setup(self):
+        # Wrap the real process wakeup-fd switch inside an isolated
+        # interpreter. Inject one signal before the fd is installed and
+        # optionally another after it is installed, while a signal is
+        # already pending from before the run.
+        prog = r"""
+import asyncio
+import os
+import signal
+
+real_set_wakeup_fd = signal.set_wakeup_fd
+armed = False
+send_after = False
+
+def set_wakeup_fd(fd, **kwargs):
+    global armed
+    if armed and fd >= 0:
+        armed = False
+        os.kill(os.getpid(), signal.SIGUSR2)
+        previous = real_set_wakeup_fd(fd, **kwargs)
+        if send_after:
+            os.kill(os.getpid(), signal.SIGUSR1)
+        return previous
+    return real_set_wakeup_fd(fd, **kwargs)
+
+signal.set_wakeup_fd = set_wakeup_fd
+import uvloop
+
+for send_after in (False, True):
+    loop = uvloop.new_event_loop()
+    received = []
+    try:
+        loop.add_signal_handler(signal.SIGUSR1, received.append, 1)
+        loop.add_signal_handler(signal.SIGUSR2, received.append, 2)
+        os.kill(os.getpid(), signal.SIGUSR1)
+        armed = True
+        loop.run_until_complete(asyncio.sleep(0.05))
+        expected = [1, 1, 2] if send_after else [1, 2]
+        assert not armed
+        assert sorted(received) == expected, (send_after, received)
+        loop.run_until_complete(asyncio.sleep(0.05))
+        assert sorted(received) == expected, (send_after, received)
+    finally:
+        loop.close()
+"""
+        subprocess.run([sys.executable, '-c', prog],
+                       check=True, timeout=10)
+
+    def test_signals_pending_with_external_wakeup_fd(self):
+        prog = r"""
+import asyncio
+import os
+import signal
+import socket
+import uvloop
+
+reader, writer = socket.socketpair()
+writer.setblocking(False)
+previous = signal.set_wakeup_fd(writer.fileno())
+loop = uvloop.new_event_loop()
+received = []
+try:
+    loop.add_signal_handler(signal.SIGUSR1, received.append, 1)
+    os.kill(os.getpid(), signal.SIGUSR1)
+    loop.run_until_complete(asyncio.sleep(0.05))
+    assert received == [1], received
+    assert reader.recv(1) == bytes([signal.SIGUSR1])
+    assert signal.set_wakeup_fd(previous) == writer.fileno()
+finally:
+    signal.set_wakeup_fd(previous)
+    loop.close()
+    reader.close()
+    writer.close()
+"""
+        subprocess.run([sys.executable, '-c', prog],
+                       check=True, timeout=10)
 
     def test_signals_no_SIGCHLD(self):
         with self.assertRaisesRegex(RuntimeError,
