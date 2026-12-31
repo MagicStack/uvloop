@@ -30,6 +30,7 @@ from libc cimport errno
 
 from cpython.pystate cimport PyGILState_Ensure, PyGILState_Release
 from cpython cimport PyObject
+from cpython cimport PyLong_AsUInt64
 from cpython cimport PyErr_CheckSignals, PyErr_Occurred
 from cpython cimport PyThread_get_thread_ident
 from cpython cimport Py_INCREF, Py_DECREF, Py_XDECREF, Py_XINCREF
@@ -737,16 +738,16 @@ cdef class Loop:
         """
         # Copy of the `selectors._fileobj_to_fd()` function.
         if isinstance(fileobj, int):
-            fd = <uv.uv_os_sock_t>fileobj
+            fd = fileobj
         else:
             try:
-                fd = <uv.uv_os_sock_t>int(fileobj.fileno())
+                fd = int(fileobj.fileno())
             except (AttributeError, TypeError, ValueError):
                 raise ValueError("Invalid file object: "
                                  "{!r}".format(fileobj)) from None
         if fd < 0:
             raise ValueError("Invalid file descriptor: {}".format(fd))
-        return fd
+        return <uv.uv_os_sock_t>fd
 
     cdef _ensure_fd_no_transport(self, fd):
         cdef UVBaseTransport tr
