@@ -294,14 +294,22 @@ cdef class Loop:
         # standard Python's one or or user set their own.)
 
         self._ssock, self._csock = socket_socketpair()
+        pending_signals = None
         try:
             self._ssock.setblocking(False)
             self._csock.setblocking(False)
 
             fileno = self._csock.fileno()
 
+            # Signals received while stopped have no byte in the new
+            # self-pipe. Keep them separate from signals received after
+            # installing the wakeup fd, even if the signum is the same.
+            if self._signals:
+                pending_signals, self._signals = self._signals, set()
             self._old_signal_wakeup_id = _set_signal_wakeup_fd(fileno)
         except Exception:
+            if pending_signals is not None:
+                self._signals.update(pending_signals)
             # Out of all statements in the try block, only the
             # "_set_signal_wakeup_fd()" call can fail, but it shouldn't,
             # as we ensure that the current thread is the main thread.
@@ -323,6 +331,7 @@ cdef class Loop:
                 self))
 
         self._listening_signals = True
+        return pending_signals
 
     cdef _pause_signals(self):
         if not self._is_main_thread():
@@ -389,7 +398,7 @@ cdef class Loop:
                 continue
             except BlockingIOError:
                 break
-        if sigdata:
+        if sigdata or self._signals:
             self._invoke_signals(sigdata)
 
     cdef _invoke_signals(self, bytes data):
@@ -526,11 +535,23 @@ cdef class Loop:
         self.handler_check__exec_writes.start()
         self.handler_idle.start()
 
-        self._setup_or_resume_signals()
+        pending_signals = self._setup_or_resume_signals()
 
         if aio_set_running_loop is not None:
             aio_set_running_loop(self)
         try:
+            if pending_signals:
+                for signum in pending_signals:
+                    self._handle_signal(signum)
+
+            # A signal can also arrive during installation of the wakeup
+            # fd. Process the Python fallback together with any pipe bytes,
+            # using the normal deduplication path.
+            if self._listening_signals and self._signal_handlers:
+                self._ceval_process_signals()
+                if self._signals:
+                    self._read_from_self()
+
             self.__run(mode)
         finally:
             if aio_set_running_loop is not None:
