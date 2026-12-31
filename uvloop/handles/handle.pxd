@@ -45,4 +45,4 @@ cdef class UVSocketHandle(UVHandle):
     cdef inline _get_socket(self)
     cdef inline _attach_fileobj(self, object file)
 
-    cdef _open(self, int sockfd)
+    cdef _open(self, uv.uv_os_sock_t sockfd)

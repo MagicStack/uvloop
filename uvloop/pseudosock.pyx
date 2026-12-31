@@ -3,11 +3,11 @@ cdef class PseudoSocket:
         int _family
         int _type
         int _proto
-        int _fd
+        uv.uv_os_fd_t _fd
         object _peername
         object _sockname
 
-    def __init__(self, int family, int type, int proto, int fd):
+    def __init__(self, int family, int type, int proto, uv.uv_os_fd_t fd):
         self._family = family
         self._type = type
         self._proto = proto

@@ -90,7 +90,7 @@ cdef class UDPTransport(UVBaseTransport):
             exc = convert_error(err)
             raise exc
 
-    cdef open(self, int family, int sockfd):
+    cdef open(self, int family, uv.uv_os_sock_t sockfd):
         if family in (uv.AF_INET, uv.AF_INET6, uv.AF_UNIX):
             self._family = family
         else:

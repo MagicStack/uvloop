@@ -261,7 +261,7 @@ cdef class UVSocketHandle(UVHandle):
 
     cdef _close(self):
         if self.__cached_socket is not None:
-            (<PseudoSocket>self.__cached_socket)._fd = -1
+            (<PseudoSocket>self.__cached_socket)._fd = <uv.uv_os_fd_t>-1
 
         UVHandle._close(self)
 
@@ -297,7 +297,7 @@ cdef class UVSocketHandle(UVHandle):
         finally:
             self._fileobj = None
 
-    cdef _open(self, int sockfd):
+    cdef _open(self, uv.uv_os_sock_t sockfd):
         raise NotImplementedError
 
 
