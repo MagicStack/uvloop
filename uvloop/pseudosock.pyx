@@ -3,11 +3,11 @@ cdef class PseudoSocket:
         int _family
         int _type
         int _proto
-        int _fd
+        uv.uv_os_fd_t _fd
         object _peername
         object _sockname
 
-    def __init__(self, int family, int type, int proto, int fd):
+    def __init__(self, int family, int type, int proto, uv.uv_os_fd_t fd):
         self._family = family
         self._type = type
         self._proto = proto
@@ -67,7 +67,7 @@ cdef class PseudoSocket:
         return self._fd
 
     def dup(self):
-        fd = os_dup(self._fd)
+        fd = socket_dup(self._fd)
         sock = socket_socket(self._family, self._type, self._proto, fileno=fd)
         sock.settimeout(0)
         return sock

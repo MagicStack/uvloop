@@ -10,7 +10,7 @@ cdef class UDPTransport(UVBaseTransport):
     cdef _connect(self, system.sockaddr* addr, size_t addr_len)
 
     cdef _bind(self, system.sockaddr* addr)
-    cdef open(self, int family, int sockfd)
+    cdef open(self, int family, uv.uv_os_sock_t sockfd)
     cdef _set_broadcast(self, bint on)
 
     cdef inline __receiving_started(self)

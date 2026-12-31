@@ -25,7 +25,7 @@ cdef __tcp_bind(UVStream handle, system.sockaddr* addr, unsigned int flags):
         raise exc
 
 
-cdef __tcp_open(UVStream handle, int sockfd):
+cdef __tcp_open(UVStream handle, uv.uv_os_sock_t sockfd):
     cdef int err
     err = uv.uv_tcp_open(<uv.uv_tcp_t *>handle._handle,
                          <uv.uv_os_sock_t>sockfd)
@@ -73,7 +73,7 @@ cdef class TCPServer(UVStreamServer):
     cdef _new_socket(self):
         return __tcp_get_socket(<UVSocketHandle>self)
 
-    cdef _open(self, int sockfd):
+    cdef _open(self, uv.uv_os_sock_t sockfd):
         self._ensure_alive()
         try:
             __tcp_open(<UVStream>self, sockfd)
@@ -172,7 +172,7 @@ cdef class TCPTransport(UVStream):
         self._ensure_alive()
         __tcp_bind(<UVStream>self, addr, flags)
 
-    cdef _open(self, int sockfd):
+    cdef _open(self, uv.uv_os_sock_t sockfd):
         self._ensure_alive()
         __tcp_open(<UVStream>self, sockfd)
 

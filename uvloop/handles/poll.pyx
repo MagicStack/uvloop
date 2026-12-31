@@ -1,6 +1,6 @@
 @cython.no_gc_clear
 cdef class UVPoll(UVHandle):
-    cdef _init(self, Loop loop, int fd):
+    cdef _init(self, Loop loop, uv.uv_os_sock_t fd):
         cdef int err
 
         self._start_init(loop)
@@ -10,7 +10,10 @@ cdef class UVPoll(UVHandle):
             self._abort_init()
             raise MemoryError()
 
-        err = uv.uv_poll_init(self._loop.uvloop,
+        # NOTE: uv_poll_init_socket is important because
+        # on windows it works correctly and on unix.
+        # it falls back to uv_poll_init the same way.
+        err = uv.uv_poll_init_socket(self._loop.uvloop,
                               <uv.uv_poll_t *>self._handle, fd)
         if err < 0:
             self._abort_init()
@@ -23,7 +26,7 @@ cdef class UVPoll(UVHandle):
         self.writing_handle = None
 
     @staticmethod
-    cdef UVPoll new(Loop loop, int fd):
+    cdef UVPoll new(Loop loop, uv.uv_os_sock_t fd):
         cdef UVPoll handle
         handle = UVPoll.__new__(UVPoll)
         handle._init(loop, fd)
