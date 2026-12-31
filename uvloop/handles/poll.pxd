@@ -1,10 +1,10 @@
 cdef class UVPoll(UVHandle):
     cdef:
-        int fd
+        uv.uv_os_sock_t fd
         Handle reading_handle
         Handle writing_handle
 
-    cdef _init(self, Loop loop, int fd)
+    cdef _init(self, Loop loop, uv.uv_os_sock_t fd)
     cdef _close(self)
 
     cdef inline _poll_start(self, int flags)
@@ -22,4 +22,4 @@ cdef class UVPoll(UVHandle):
     cdef stop(self)
 
     @staticmethod
-    cdef UVPoll new(Loop loop, int fd)
+    cdef UVPoll new(Loop loop, uv.uv_os_sock_t fd)

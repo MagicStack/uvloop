@@ -473,13 +473,13 @@ cdef class UVProcessTransport(UVProcess):
         return dn
 
     cdef _file_outpipe(self):
-        r, w = __socketpair()
+        r, w = __socketpair(True)   # parent reads
         os_set_inheritable(w, True)
         self._close_after_spawn(w)
         return r, w
 
     cdef _file_inpipe(self):
-        r, w = __socketpair()
+        r, w = __socketpair(False)  # parent writes
         os_set_inheritable(r, True)
         self._close_after_spawn(r)
         return r, w
@@ -834,29 +834,39 @@ cdef void __uvprocess_on_exit_callback(
         proc._error(ex, False)
 
 
-cdef __socketpair():
+cdef __socketpair(bint parent_reads):
+    """
+    Create a pipe pair.
+
+    parent_reads:
+      True  -> parent reads, child writes  (stdout/stderr)
+      False -> parent writes, child reads  (stdin)
+    """
     cdef:
         int fds[2]
         int err
+        int read_flags
+        int write_flags
 
-    # Winloop comment: no Unix sockets on Windows, using uv.uv_pipe()
-    # instead of system.socketpair(). Also, see changes to
-    # libuv/src/win/pipe.c to deal with UV_EPERM = -4048 errors
-    # for stdin pipe.
     if system.PLATFORM_IS_WINDOWS:
-        # NB: uv.uv_file is int type on Windows
-        err = uv.uv_pipe(fds, uv.UV_NONBLOCK_PIPE, uv.UV_NONBLOCK_PIPE)
+        # Only the parent-managed end should be overlapped.
+        if parent_reads:
+            read_flags = uv.UV_NONBLOCK_PIPE
+            write_flags = 0
+        else:
+            read_flags = 0
+            write_flags = uv.UV_NONBLOCK_PIPE
+
+        err = uv.uv_pipe(fds, read_flags, write_flags)
         if err < 0:
             raise convert_error(err)
     else:
         err = system.socketpair(uv.AF_UNIX, uv.SOCK_STREAM, 0, fds)
-    if err:
-        exc = convert_error(-err)
-        raise exc
+        if err:
+            raise convert_error(-err)
 
     os_set_inheritable(fds[0], False)
     os_set_inheritable(fds[1], False)
-
     return fds[0], fds[1]
 
 

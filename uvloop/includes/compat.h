@@ -220,28 +220,4 @@ compiler doesn't wind up throwing a fit about it */
 #define __UVLOOP_STDERR_BAD 0
 #endif
 
-
-/* Leaving this here until futher notice. It's an optimization
-we will be adding in later... - Vizonex */
-
-/* equivalent to sys._getframe in CPython.
- * It is brought here since calling sys._getframe in debug mode
- * or other scenarios can get costly.
- */
-// PyObject* Sys_GetFrame(int depth){
-//     PyFrameObject *f = PyThreadState_GetFrame(PyThreadState_Get());
-//     while (depth > 0 && f != NULL) {
-//         PyFrameObject *back = PyFrame_GetBack(f);
-//         Py_DECREF(f);
-//         f = back;
-//         --depth;
-//     }
-//     if (f == NULL) {
-//         PyErr_SetString(PyExc_ValueError,
-//                         "call stack is not deep enough");
-//         return NULL;
-//     }
-//     return (PyObject*)f;
-// }
-
 #endif // __COMPAT_H__

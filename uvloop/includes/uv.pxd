@@ -84,7 +84,7 @@ cdef extern from "uv.h" nogil:
     cdef int SIGTERM
 
     ctypedef int uv_os_sock_t
-    ctypedef int uv_file
+    ctypedef int uv_file "uv_file"
     # On windows this can be a void* type so we have to be careful
     # with how this one is used.
     ctypedef intptr_t uv_os_fd_t "uv_os_fd_t"

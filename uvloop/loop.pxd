@@ -167,7 +167,7 @@ cdef class Loop:
     cdef _getnameinfo(self, system.sockaddr *addr, int flags)
 
     cdef _track_transport(self, UVBaseTransport transport)
-    cdef _fileobj_to_fd(self, fileobj)
+    cdef uv.uv_os_sock_t _fileobj_to_fd(self, fileobj)
     cdef _ensure_fd_no_transport(self, fd)
 
     cdef _track_process(self, UVProcess proc)

@@ -1,6 +1,6 @@
 @cython.no_gc_clear
 cdef class UVPoll(UVHandle):
-    cdef _init(self, Loop loop, int fd):
+    cdef _init(self, Loop loop, uv.uv_os_sock_t fd):
         cdef int err
 
         self._start_init(loop)
@@ -26,7 +26,7 @@ cdef class UVPoll(UVHandle):
         self.writing_handle = None
 
     @staticmethod
-    cdef UVPoll new(Loop loop, int fd):
+    cdef UVPoll new(Loop loop, uv.uv_os_sock_t fd):
         cdef UVPoll handle
         handle = UVPoll.__new__(UVPoll)
         handle._init(loop, fd)

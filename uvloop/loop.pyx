@@ -723,7 +723,7 @@ cdef class Loop:
     cdef _untrack_process(self, UVProcess proc):
         self._processes.discard(proc)
 
-    cdef _fileobj_to_fd(self, fileobj):
+    cdef uv.uv_os_sock_t _fileobj_to_fd(self, fileobj):
         """Return a file descriptor from a file object.
 
         Parameters:
@@ -737,10 +737,10 @@ cdef class Loop:
         """
         # Copy of the `selectors._fileobj_to_fd()` function.
         if isinstance(fileobj, int):
-            fd = fileobj
+            fd = <uv.uv_os_sock_t>fileobj
         else:
             try:
-                fd = int(fileobj.fileno())
+                fd = <uv.uv_os_sock_t>int(fileobj.fileno())
             except (AttributeError, TypeError, ValueError):
                 raise ValueError("Invalid file object: "
                                  "{!r}".format(fileobj)) from None

@@ -11,7 +11,7 @@ import weakref
 from unittest import mock
 
 import uvloop
-from uvloop._testbase import AIOTestCase, UVTestCase
+from uvloop._testbase import AIOTestCase, UVTestCase, is_windows
 
 skip_test_fcntl = sys.platform.startswith("win")
 if not skip_test_fcntl:
@@ -173,9 +173,8 @@ class _TestBase:
         self.assertGreater(finished - started, 0.04)
 
     @unittest.skipIf(
-        sys.version_info[:2] <= (3, 12),
-        "uvloop also suffers from the same problem"
-        " it's not just a winloop problem",
+        sys.version_info[:2] <= (3, 12) and is_windows,
+        "It's a rounding problem on windows"
     )
     def test_call_later_2(self):
         # Test that loop.call_later triggers an update of
