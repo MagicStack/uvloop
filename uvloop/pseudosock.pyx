@@ -67,7 +67,7 @@ cdef class PseudoSocket:
         return self._fd
 
     def dup(self):
-        fd = os_dup(self._fd)
+        fd = socket_dup(self._fd)
         sock = socket_socket(self._family, self._type, self._proto, fileno=fd)
         sock.settimeout(0)
         return sock

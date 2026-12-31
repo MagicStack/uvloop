@@ -83,6 +83,7 @@ cdef socket_socketpair = socket.socketpair
 cdef socket_getservbyname = socket.getservbyname
 cdef socket_AddressFamily = socket.AddressFamily
 cdef socket_SocketKind = socket.SocketKind
+cdef socket_dup = socket.dup
 
 cdef int socket_EAI_ADDRFAMILY = getattr(socket, 'EAI_ADDRFAMILY', -1)
 cdef int socket_EAI_AGAIN      = getattr(socket, 'EAI_AGAIN', -1)
