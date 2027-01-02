@@ -217,6 +217,17 @@ class BaseTestDNS:
         self._test_getaddrinfo(payload, 80)
         self._test_getaddrinfo(payload, 80, type=socket.SOCK_STREAM)
 
+    # See https://github.com/MagicStack/uvloop/issues/539
+    def test_getaddrinfo_ipv6_zone(self):
+        index, name = socket.if_nameindex()[0]
+        for zone in (name, str(index), 'nonexistent'):
+            host = f'fe80::1%{zone}'
+            for h in (host, host.encode('ascii')):
+                with self.subTest(host=h):
+                    self._test_getaddrinfo(h, 80)
+                    self._test_getaddrinfo(h, 80, type=socket.SOCK_STREAM)
+                    self._test_getaddrinfo(h, 80, type=socket.SOCK_DGRAM)
+
     def test_getaddrinfo_broadcast(self):
         self._test_getaddrinfo('<broadcast>', 80)
         self._test_getaddrinfo('<broadcast>', 80, type=socket.SOCK_STREAM)
